@@ -1780,8 +1780,6 @@ script(handle_agent_notification)params($jsonData)
             // its reply does not queue another one behind it.
             return;
         };
-        native_log("[agent] episodic_reflection notification received");
-        trigger_reflection();
     }
     elif ($type == "save_conversation_history") {
         native_log("[agent] save_conversation_history notification received");

@@ -979,7 +979,7 @@ script(trigger_plan)params($autoPlan,$lockAgent)
             $prompt = "没有识别到代码。长时间开发模式下不要等用户确认（用户不在线），更新计划状态（进度与断点写计划笔记：change_plan_item_state或append_plan_item_note或append_plan_note）；需求库只在需求状态变化时维护（change_backlog_item_state，完成条目置状态2即删除并自动落盘），不要把进度写进需求库条款。如当前计划完成但仍有可继续工作，先align_plan获取当前plan信息并将笔记归档到md文件，然后create_plan后start_plan";
         }
         else {
-            $prompt = "没有识别到代码。请更新计划状态（进度与断点写计划笔记：change_plan_item_state或append_plan_item_note或append_plan_note）；需求库只在需求状态变化时维护（change_backlog_item_state，完成条目置状态2即删除并自动落盘），不要把进度写进需求库条款。如果计划工作尚未完成，请继续发MetaDSL代码执行；如果工作已完成，请停止自动计划以避免重复提醒";
+            $prompt = "没有识别到代码。请更新计划状态（进度与断点写计划笔记：change_plan_item_state或append_plan_item_note或append_plan_note）；需求库只在需求状态变化时维护（change_backlog_item_state，完成条目置状态2即删除并自动落盘），不要把进度写进需求库条款。如果计划工作尚未完成，请继续发MetaDSL代码执行；如果工作已完成，请发stop_auto_plan避免重复提醒";
         };
         send_command_to_inject("send_message", to_json({text: $prompt}));
     }

@@ -1341,16 +1341,21 @@ class APIClient {
      * Fetch helper with an optional timeout (AbortSignal.timeout when
      * supported), shared by the model-list auto-detection calls.
      */
-    async fetchJsonWithTimeout(url, init, timeoutMs) {
+    async fetchJsonWithTimeout(url, init, timeoutMs, onResponseBody) {
         const options = { ...init };
         if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
             options.signal = AbortSignal.timeout(timeoutMs);
         }
         const response = await fetch(url, options);
+        let body;
+        if (onResponseBody) {
+            body = await response.text();
+            onResponseBody(body);
+        }
         if (!response.ok) {
             throw new Error(`HTTP ${response.status} from ${url}`);
         }
-        return await response.json();
+        return body === undefined ? await response.json() : JSON.parse(body);
     }
 
     /**
@@ -1467,9 +1472,8 @@ class APIClient {
     }
 
     /**
-     * Query the Knot agent model-list API. The returned model_name values
-     * are used as input.model; the extra fields are kept as runtime metadata
-     * for display names, thinking, reasoning effort and context windows.
+     * Query the Knot agent model-list API. Use eligible tier model values
+     * as input.model when present, otherwise use the outer model_name.
      */
     async fetchKnotModels(options) {
         const opts = options || {};
@@ -1499,16 +1503,57 @@ class APIClient {
             },
             body: JSON.stringify({ agent_id: agentId })
         };
-        const data = await this.fetchJsonWithTimeout(endpoint, init, 10000);
+        const data = await this.fetchJsonWithTimeout(endpoint, init, 10000, opts.onResponseBody);
         if (!data || Number(data.code) !== 0) {
             const msg = data && data.msg ? String(data.msg) : 'Invalid Knot model list response';
             throw new Error('Knot model list failed: ' + msg);
         }
         const payload = data.data || {};
         const rawModels = Array.isArray(payload.models) ? payload.models : [];
+        const parseWindows = values => values.map(Number)
+            .filter(value => Number.isFinite(value) && value >= 1)
+            .map(Math.floor);
+        const getContextWindows = model => {
+            const windows = parseWindows(Array.isArray(model.max_context_token_list) ? model.max_context_token_list : []);
+            const costMap = model.max_context_token_cost_rate_map;
+            return windows.length === 0 && costMap && typeof costMap === 'object'
+                ? parseWindows(Object.keys(costMap)) : windows;
+        };
+        const modelsToParse = rawModels.flatMap(raw => {
+            if (!raw || typeof raw !== 'object') return [];
+            const tiers = Array.isArray(raw.tier_option) ? raw.tier_option.filter(tier =>
+                tier && typeof tier.model === 'string' && tier.model.trim()) : [];
+            if (tiers.length === 0) return [raw];
+            const costMap = raw.max_context_token_cost_rate_map;
+            const costKeys = costMap && typeof costMap === 'object' ? Object.keys(costMap) : [];
+            return tiers.map(tier => {
+                const modelName = tier.model.trim();
+                const prefix = modelName + '-';
+                let windows = getContextWindows(tier);
+                if (windows.length === 0) {
+                    windows = parseWindows(costKeys.filter(key => key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length)))
+                        .map(key => key.slice(prefix.length))).sort((a, b) => a - b);
+                }
+                if (windows.length === 0 && modelName === String(raw.model_name || '').trim()) {
+                    windows = getContextWindows(raw);
+                }
+                return {
+                    ...raw,
+                    ...tier,
+                    model_name: modelName,
+                    display_name: tier.display_name,
+                    desc: tier.tip || raw.desc,
+                    is_support_thinking: tier.is_support_thinking,
+                    reasoning_effort: Array.isArray(tier.reasoning_effort) ? tier.reasoning_effort : raw.reasoning_effort,
+                    max_context_token_list: windows,
+                    max_context_token_cost_rate_map: tier.max_context_token_cost_rate_map,
+                    token_cost_rate: tier.token_cost_rate,
+                    peak_config: tier.peak_config
+                };
+            });
+        });
         const seen = {};
-        for (const raw of rawModels) {
-            if (!raw || typeof raw !== 'object') continue;
+        for (const raw of modelsToParse) {
             const value = String(raw.model_name || '').trim();
             if (!value || seen[value]) continue;
             seen[value] = true;
@@ -1518,17 +1563,7 @@ class APIClient {
                 if (entry && (entry.name || entry.display_name)) return String(entry.name || entry.display_name).trim();
                 return '';
             }).filter(Boolean);
-            const rawWindows = Array.isArray(raw.max_context_token_list) ? raw.max_context_token_list : [];
-            let windows = rawWindows.map(v => Number(v))
-                .filter(v => Number.isFinite(v) && v > 0)
-                .map(v => Math.floor(v));
-            const costMap = raw.max_context_token_cost_rate_map;
-            if (windows.length === 0 && costMap && typeof costMap === 'object') {
-                windows = Object.keys(costMap).map(v => Number(v))
-                    .filter(v => Number.isFinite(v) && v > 0)
-                    .map(v => Math.floor(v));
-            }
-            windows = windows.filter((v, i, arr) => arr.indexOf(v) === i);
+            const windows = [...new Set(getContextWindows(raw))];
             const descParts = [];
             if (raw.desc) descParts.push(String(raw.desc).trim());
             if (raw.token_cost_rate) descParts.push('Cost x' + String(raw.token_cost_rate));

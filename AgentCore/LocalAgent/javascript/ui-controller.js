@@ -39,6 +39,7 @@ class UIController {
             configModelAddInput: document.getElementById('config-model-add-input'),
             configModelAddBtn: document.getElementById('config-model-add-btn'),
             configModelDetectBtn: document.getElementById('config-model-detect-btn'),
+            configModelCopyBtn: document.getElementById('config-model-copy-btn'),
             streamCheckbox: document.getElementById('stream-enabled'),
             streamGroup: document.getElementById('stream-group'),
             numCtxInput: document.getElementById('num-ctx'),
@@ -85,6 +86,7 @@ class UIController {
             ollamaAddInput: document.getElementById('ollama-add-input'),
             ollamaAddBtn: document.getElementById('ollama-add-btn'),
             ollamaRefreshBtn: document.getElementById('ollama-refresh-btn'),
+            quickModelCopyBtn: document.getElementById('quick-model-copy-btn'),
             modelFlyout: document.getElementById('model-flyout')
         };
 
@@ -354,6 +356,13 @@ class UIController {
         // Config modal: auto-detect the model list of the selected type
         this.elements.configModelDetectBtn.addEventListener('click', () => {
             this.handleConfigAutoDetect();
+        });
+
+        this.elements.configModelCopyBtn.addEventListener('click', () => {
+            this.copyModelResponse(this.elements.configApiType.value, this.elements.configModelCopyBtn);
+        });
+        this.elements.quickModelCopyBtn.addEventListener('click', () => {
+            this.copyModelResponse(this.apiClient.getConfig().apiType, this.elements.quickModelCopyBtn);
         });
 
         // Model selection change (knot model-dependent options)
@@ -1279,6 +1288,44 @@ class UIController {
             text = 'Model list not detected yet. Click Auto Detect or add model names.';
         }
         this.elements.configModelStatus.textContent = text;
+        this.updateModelCopyButton(apiType, state, this.elements.configModelCopyBtn);
+    }
+
+    updateModelCopyButton(apiType, state, button) {
+        button.hidden = apiType !== 'knot';
+        button.disabled = button.hidden || state.querying || !state.responseBody;
+        button.textContent = 'Copy Response';
+    }
+
+    async copyModelResponse(apiType, button) {
+        const state = this.ensureLocalState(apiType);
+        const body = state.responseBody;
+        if (apiType !== 'knot' || state.querying || !body) return;
+        let copied = false;
+        try {
+            await navigator.clipboard.writeText(body);
+            copied = true;
+        } catch {
+            const field = document.createElement('textarea');
+            const active = document.activeElement;
+            field.value = body;
+            field.readOnly = true;
+            field.style.position = 'fixed';
+            field.style.opacity = '0';
+            document.body.appendChild(field);
+            try {
+                field.select();
+                copied = document.execCommand('copy');
+            } catch {
+                copied = false;
+            } finally {
+                field.remove();
+                if (active) active.focus();
+            }
+        }
+        if (!button.disabled && state.responseBody === body) {
+            button.textContent = copied ? 'Copied' : 'Copy Failed - Retry';
+        }
     }
 
     /**
@@ -1298,10 +1345,13 @@ class UIController {
                 agentId: this.elements.agentIdInput.value.trim()
             };
         }
-        this.elements.configModelStatus.textContent = 'Querying model list...';
-        await this.autoDetectModels(apiType, endpoint, apiKey, modelOptions);
+        const detection = this.autoDetectModels(apiType, endpoint, apiKey, modelOptions);
+        this.updateConfigModelStatus(apiType);
+        await detection;
+        if (this.elements.configApiType.value !== apiType) return;
         // Keep the current dropdown selection when still available
         this.updateModelOptions(apiType, true);
+        this.updateModelDependentOptions(this.elements.modelSelect.value);
         this.updateConfigModelStatus(apiType);
     }
 
@@ -1491,7 +1541,11 @@ class UIController {
         state.models = [];
         state.fetched = false;
         state.error = '';
+        state.responseBody = '';
         state.querying = true;
+        if (apiType === 'knot') {
+            modelOptions = { ...modelOptions, onResponseBody: body => { state.responseBody = body; } };
+        }
         try {
             state.models = await this.fetchModelsForType(apiType, endpoint, apiKey, modelOptions);
             state.fetched = true;
@@ -1528,10 +1582,10 @@ class UIController {
         const state = this.ensureLocalState(apiType);
         if (forceFetch === true || !state.fetched) {
             this.elements.ollamaManageSection.style.display = 'block';
-            this.elements.ollamaStatus.textContent = 'Querying model list...';
+            const detection = this.autoDetectModels(apiType);
             this.renderLocalModelItems(apiType);
-            await this.autoDetectModels(apiType);
-            this.renderLocalModelItems(apiType);
+            await detection;
+            if (this.apiClient.getConfig().apiType === apiType) this.renderLocalModelItems(apiType);
             return;
         }
         this.renderLocalModelItems(apiType);
@@ -1623,6 +1677,7 @@ class UIController {
             this.elements.ollamaStatus.textContent =
                 'Auto-detected ' + fetched.length + ' model(s).';
         }
+        this.updateModelCopyButton(apiType, state, this.elements.quickModelCopyBtn);
     }
 
     /**

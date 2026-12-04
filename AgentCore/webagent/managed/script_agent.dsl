@@ -26,6 +26,7 @@
 script(init_global_consts)
 {
     set_env("PLAYWRIGHT_DRIVER_SEARCH_PATH", combine_path(base_path, "managed"));
+    @AiImageUploadConfigFile = combine_path(base_path, "managed/ai_image_upload_config.json");
 
     // Site table (P1c, data-driven): agentId -> port / project dir / identity /
     // max result size / context injection. 9527 = the relay port (agent_port).
@@ -483,7 +484,25 @@ script(handle_agent_command)params($jsonData)
 
     native_log("[agent] Command: {0}, ID: {1}", $command, $id);
 
-    if ($command == "ping") {
+    if ($command == "ai_image_upload_claim") {
+        $taskId = dict_or_json_get($params, "task_id");
+        handle_ai_image_upload_claim($id, $taskId);
+    }
+    elif ($command == "ai_image_upload_start") {
+        $taskId = dict_or_json_get($params, "task_id");
+        handle_ai_image_upload_start($id, $taskId);
+    }
+    elif ($command == "ai_image_upload_status") {
+        $taskId = dict_or_json_get($params, "task_id");
+        handle_ai_image_upload_status($id, $taskId);
+    }
+    elif ($command == "ai_image_upload_report") {
+        $taskId = dict_or_json_get($params, "task_id");
+        $status = dict_or_json_get($params, "status");
+        $error = dict_or_json_get($params, "error");
+        handle_ai_image_upload_report($id, $taskId, $status, $error);
+    }
+    elif ($command == "ping") {
         handle_ping_command($id, $params);
     }
     elif ($command == "handle_thread_queue") {

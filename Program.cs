@@ -13,6 +13,18 @@ namespace BatchCommand
 {
     class MainClass
     {
+        private static void RegisterHostApis()
+        {
+            BatchScript.Register("compiledbgscp", "compiledbgscp([basePath[,scpFile,struFile,apiFile]]) api", new ExpressionFactoryHelper<CompileDbgScpExp>());
+            BatchScript.Register("uploaddbgscp", "uploaddbgscp() api", new ExpressionFactoryHelper<UploadDbgScpExp>());
+            BatchScript.Register("savedbgscp", "savedbgscp([basePath[,dataFile]]) api", new ExpressionFactoryHelper<SaveDbgScpExp>());
+            BatchScript.Register("loaddbgscp", "loaddbgscp([basePath[,dataFile]]) api", new ExpressionFactoryHelper<LoadDbgScpExp>());
+            BatchScript.Register("dbgscpset", "dbgscpset(cmd,int_a,dbl_b,str_c) api", new ExpressionFactoryHelper<DbgScpSetExp>());
+            BatchScript.Register("dbgscpget", "dbgscpget(cmd,int_a,dbl_b,str_c) api,return int", new ExpressionFactoryHelper<DbgScpGetExp>());
+            BatchScript.Register("testdbgscp", "testdbgscp() api", new ExpressionFactoryHelper<TestDbgScpExp>());
+            BatchScript.Register("addrs2lines", "addrs2lines(textBase,textSeg,dbg,file,outfile) api", new ExpressionFactoryHelper<Addrs2LinesExp>());
+        }
+
         static void Main(string[] args)
         {
             bool interactiveComputing = false;
@@ -27,15 +39,16 @@ namespace BatchCommand
                 Console.WriteLine(msg);
             };
 
-            BatchScript.Init();
-            BatchScript.Register("compiledbgscp", "compiledbgscp([basePath[,scpFile,struFile,apiFile]]) api", new ExpressionFactoryHelper<CompileDbgScpExp>());
-            BatchScript.Register("uploaddbgscp", "uploaddbgscp() api", new ExpressionFactoryHelper<UploadDbgScpExp>());
-            BatchScript.Register("savedbgscp", "savedbgscp([basePath[,dataFile]]) api", new ExpressionFactoryHelper<SaveDbgScpExp>());
-            BatchScript.Register("loaddbgscp", "loaddbgscp([basePath[,dataFile]]) api", new ExpressionFactoryHelper<LoadDbgScpExp>());
-            BatchScript.Register("dbgscpset", "dbgscpset(cmd,int_a,dbl_b,str_c) api", new ExpressionFactoryHelper<DbgScpSetExp>());
-            BatchScript.Register("dbgscpget", "dbgscpget(cmd,int_a,dbl_b,str_c) api,return int", new ExpressionFactoryHelper<DbgScpGetExp>());
-            BatchScript.Register("testdbgscp", "testdbgscp() api", new ExpressionFactoryHelper<TestDbgScpExp>());
-            BatchScript.Register("addrs2lines", "addrs2lines(textBase,textSeg,dbg,file,outfile) api", new ExpressionFactoryHelper<Addrs2LinesExp>());
+            var dslHost = new BatchCommand.Api.DslHost {
+                Name = "batchcommand",
+                CmdLine = Environment.CommandLine,
+                BasePath = Environment.CurrentDirectory,
+                AppDir = AppContext.BaseDirectory,
+                IsMac = OperatingSystem.IsMacOS(),
+                Log = msg => Console.WriteLine(msg),
+                RegisterHostApis = RegisterHostApis,
+            };
+            dslHost.Prepare();
 
             if (args.Length == 0) {
                 scpFile = "main.dsl";

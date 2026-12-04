@@ -102,7 +102,7 @@ File composition: Skill.dsl (required) + Skill.md (required) + external script(s
             document("call_skill('skill-name', arg1, arg2); Description");
             command($param1, $param2)
             {:
-                python {% basepath %}/skills/skill-name/script.py {% $param1 %} {% $param2 %}
+                python {% base_path %}/skills/skill-name/script.py {% $param1 %} {% $param2 %}
             :};
         };
     };
@@ -110,7 +110,7 @@ File composition: Skill.dsl (required) + Skill.md (required) + external script(s
 ### Key Points
 
 - command() block defines the external command to execute
-- Use {% basepath %} to reference the agent runtime base directory
+- Use {% base_path %} to reference the agent runtime base directory
 - Use {% $param %} to interpolate parameters into the command line
 - When a skill has only one tool, the tool name can be omitted: tool { ... }
     - When a skill has multiple tools, each tool MUST have a unique name: tool(name) { ... }
@@ -128,7 +128,7 @@ File composition: Skill.dsl (required) + Skill.md (required) + external script(s
             document("call_skill('flip-image', image_path, flip_direction); flip_direction: 0=horizontal, 1=vertical");
             command($image_path, $flip_direction)
             {:
-                python {% basepath %}/skills/flip-image/flip-image.py {% $image_path %} {% $flip_direction %}
+                python {% base_path %}/skills/flip-image/flip-image.py {% $image_path %} {% $flip_direction %}
             :};
         };
     };

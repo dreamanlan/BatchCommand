@@ -31,6 +31,7 @@
     <Compile Remove="CppLua2Dsl\**" />
     <Compile Remove="DebugScriptInUE5\**" />
     <Compile Remove="DebugScriptVM\**" />
+    <Compile Remove="DeskBridgeWin\**" />
     <Compile Remove="DotnetHost\**" />
     <Compile Remove="GlslRewriter\**" />
     <Compile Remove="HostCLR\**" />
@@ -50,6 +51,7 @@
     <EmbeddedResource Remove="CppLua2Dsl\**" />
     <EmbeddedResource Remove="DebugScriptInUE5\**" />
     <EmbeddedResource Remove="DebugScriptVM\**" />
+    <EmbeddedResource Remove="DeskBridgeWin\**" />
     <EmbeddedResource Remove="DotnetHost\**" />
     <EmbeddedResource Remove="GlslRewriter\**" />
     <EmbeddedResource Remove="HostCLR\**" />
@@ -69,6 +71,7 @@
     <None Remove="CppLua2Dsl\**" />
     <None Remove="DebugScriptInUE5\**" />
     <None Remove="DebugScriptVM\**" />
+    <None Remove="DeskBridgeWin\**" />
     <None Remove="DotnetHost\**" />
     <None Remove="GlslRewriter\**" />
     <None Remove="HostCLR\**" />

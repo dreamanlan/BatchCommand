@@ -55,8 +55,7 @@ namespace BatchCmdDsl
 
         private PluginService() { }
 
-        public static PluginService Instance
-        {
+        public static PluginService Instance {
             get {
                 if (_instance == null) {
                     lock (_lock) {
@@ -80,6 +79,24 @@ namespace BatchCmdDsl
         /// Assembly resolve handler for loading dependencies from managed and plugin directories.
         /// Must be registered before LoadPlugin is called.
         /// </summary>
+        /// <summary>
+        /// Returns the directory of the assembly that raised the resolve event, or null when
+        /// it has no usable file location (dynamic assembly or location not accessible).
+        /// </summary>
+        private static string? GetRequestingAssemblyDir(Assembly? assembly)
+        {
+            try {
+                if (assembly == null || string.IsNullOrEmpty(assembly.Location)) {
+                    return null;
+                }
+                string? dir = Path.GetDirectoryName(assembly.Location);
+                return !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? dir : null;
+            }
+            catch {
+                return null;
+            }
+        }
+
         private Assembly? OnAssemblyResolve(object? sender, ResolveEventArgs args, string basePath, string pluginDir)
         {
             try {
@@ -134,6 +151,14 @@ namespace BatchCmdDsl
                     !probeDirs.Contains(pluginDir, StringComparer.OrdinalIgnoreCase)) {
                     probeDirs.Add(pluginDir);
                 }
+                // A library loaded at runtime (for example DeskBridgeWin) keeps its
+                // dependencies next to its own file. Probe that folder as well so the
+                // request is not reported as missing here while another resolver finds it.
+                string? requestingDir = GetRequestingAssemblyDir(args.RequestingAssembly);
+                if (requestingDir != null && !probeDirs.Contains(requestingDir, StringComparer.OrdinalIgnoreCase)) {
+                    probeDirs.Add(requestingDir);
+                }
+
 
                 foreach (string probeDir in probeDirs) {
                     string assemblyPath = Path.Combine(probeDir, assemblyName + ".dll");

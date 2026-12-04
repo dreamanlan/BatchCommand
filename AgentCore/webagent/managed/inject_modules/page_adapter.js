@@ -545,6 +545,7 @@ class LLMPageAdapter extends PageAdapter {
   // its input is the simulated prompt, not a user draft.
   hasUserDraft() {
     if (this.pageType === 'test') return false;
+    if (window.agent_auto_send_owner) return true;
     return this.getInputDraft().length > 0;
   }
 
@@ -628,95 +629,135 @@ class LLMPageAdapter extends PageAdapter {
   }
 
   sendLocalAgentMessage(text, images) {
+    return this._prepareAutomaticMessage(text, images);
+  }
+
+  isAutomaticInputEvent(event) {
+    return !!event && event.isTrusted === false && event.type === 'input' &&
+      !!this._automaticInputEvents && this._automaticInputEvents.has(event);
+  }
+
+  _beginAutomaticSend(input) {
+    if (window.agent_auto_send_owner) throw new Error('Automatic send lock occupied');
+    const monitor = this.monitor;
+    const generation = monitor && monitor._runGeneration;
+    const identity = {
+      agentId: window.agentId,
+      instance: window.agent_page_instance_id,
+      url: window.location.href
+    };
+    const owner = Object.freeze({ adapter: this });
+    let revoked = false;
+    let released = false;
+    const onUserEvent = event => {
+      if (!this.isAutomaticInputEvent(event)) revoked = true;
+    };
+    const read = () => String(('value' in input ? input.value : input.textContent) || '');
+    const ready = expected => !released && !revoked &&
+      window.agent_auto_send_owner === owner &&
+      window.agentId === identity.agentId &&
+      window.agent_page_instance_id === identity.instance &&
+      window.location.href === identity.url &&
+      this.monitor === monitor &&
+      (!monitor || (monitor.started && monitor._runGeneration === generation)) &&
+      input.isConnected && document.getElementById('editable-content') === input &&
+      !document.querySelector('.el-icon.is-loading, #loading-indicator.active') &&
+      read() === expected;
+    window.agent_auto_send_owner = owner;
+    input.addEventListener('focus', onUserEvent, true);
+    input.addEventListener('input', onUserEvent, true);
+    input.addEventListener('keydown', onUserEvent, true);
+    return {
+      ready,
+      write: text => {
+        if (!ready('')) throw new Error('Automatic input guard rejected');
+        if ('value' in input) input.value = text;
+        else input.textContent = text;
+        const event = new Event('input', { bubbles: true });
+        if (!this._automaticInputEvents) this._automaticInputEvents = new WeakSet();
+        this._automaticInputEvents.add(event);
+        try { input.dispatchEvent(event); }
+        finally { this._automaticInputEvents.delete(event); }
+      },
+      release: () => {
+        released = true;
+        input.removeEventListener('focus', onUserEvent, true);
+        input.removeEventListener('input', onUserEvent, true);
+        input.removeEventListener('keydown', onUserEvent, true);
+        if (window.agent_auto_send_owner === owner) window.agent_auto_send_owner = null;
+      }
+    };
+  }
+
+  async _prepareAutomaticMessage(text, images) {
     const input = document.getElementById('editable-content');
     if (!input) {
       this.logger.warn('Local Agent input element #editable-content not found');
-      return;
+      return false;
     }
-
-    // Attach images (data URIs / URLs) before typing the text; the page API
-    // handles ImgBB upload for data URIs, so it must finish before the send
-    // click reads the image rows.
-    this.addPageAttachments(images).then(() => {
-      // Set message content
-      input.textContent = text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      this._sendWithDeliveryRetry(input, String(text), images, 0, Date.now());
-    });
+    let guard;
+    try {
+      const message = String(text);
+      const attachments = Array.isArray(images) ? images.slice() : images;
+      guard = this._beginAutomaticSend(input);
+      if (!guard.ready('')) throw new Error('Automatic send preparation rejected');
+      await this.addPageAttachments(attachments);
+      if (!guard.ready('')) throw new Error('Page changed during attachment preparation');
+      guard.write(message);
+      return await this._sendWithDeliveryRetry(input, message, guard);
+    } catch (error) {
+      this.logger.warn('Automatic send stopped; no automatic retry', {
+        error: String(error)
+      });
+      return false;
+    } finally {
+      if (guard) guard.release();
+    }
   }
 
   sendCustomLLMMessage(text, images) {
-    const input = document.getElementById('editable-content');
-    if (!input) {
-      this.logger.warn('Custom LLM input element #editable-content not found');
-      return;
-    }
-
-    this.addPageAttachments(images).then(() => {
-      // Set message content
-      input.textContent = text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      this._sendWithDeliveryRetry(input, String(text), images, 0, Date.now());
-    });
+    return this._prepareAutomaticMessage(text, images);
   }
 
-  // Click the send button and verify the message actually went out. The page
-  // click handler returns silently while a previous LLM round is still being
-  // processed, and on success it clears the input synchronously, so text left
-  // in the box right after the click means the click was a no-op. Retry until
-  // the input clears, bounded by llmResponseTimeoutMin. The agent-added image
-  // rows are kept until delivery, so the images ride the message whenever it
-  // finally goes out (auto retry or a manual click on the leftover text).
-  _sendWithDeliveryRetry(input, text, images, attempt, startedAt) {
-    const self = this;
-    const delay = attempt === 0 ? CONFIG.sendMessageDelay : CONFIG.sendRetryDelay;
-    setTimeout(() => {
-      const btn = document.querySelector('.vac-icon-textarea .vac-svg-button:last-child');
-      if (btn) {
-        btn.classList.remove('vac-send-disabled');
-        btn.click();
-        // The page clears the input synchronously when the send is accepted.
-        if (!(input.textContent || '').trim()) {
-          self.logger.debug('Message sent', { attempt: attempt + 1 });
-          self.clearPageAttachments(images);
-          return;
+  // Wait only before submission. A click attempt never triggers another click.
+  async _sendWithDeliveryRetry(input, text, guard) {
+    const startedAt = Date.now();
+    await new Promise(resolve => setTimeout(resolve, CONFIG.sendMessageDelay));
+    while (true) {
+      if (!guard.ready(text)) throw new Error('Automatic submission guard rejected');
+      const buttons = document.querySelectorAll('.vac-icon-textarea .vac-svg-button:last-child');
+      const btn = buttons.length === 1 ? buttons[0] : null;
+      const enabled = btn && btn.isConnected && btn.getClientRects().length > 0 &&
+        !btn.disabled && btn.getAttribute('aria-disabled') !== 'true' &&
+        !btn.classList.contains('vac-send-disabled');
+      if (enabled) {
+        if (!guard.ready(text)) throw new Error('Final submission guard rejected');
+        try {
+          btn.click();
+        } catch (error) {
+          this.logger.warn('Submission outcome unknown; no retry', { error: String(error) });
+          return false;
         }
-      } else {
-        self.logger.warn('Send button not found');
-      }
-      // Not delivered. The user edited the box meanwhile: it is their draft
-      // now, stop retrying and drop the agent-added rows so the images cannot
-      // ride a user-authored message.
-      const current = (input.textContent || '').trim();
-      if (current !== text.trim()) {
-        self.logger.warn('Input text changed during send retry, giving up', { attempt });
-        self.clearPageAttachments(images);
-        return;
+        this.logger.info('Submission click attempted; delivery unconfirmed; no retry');
+        return false;
       }
       if (Date.now() - startedAt >= CONFIG.llmResponseTimeoutMin * 60000) {
-        // Keep the text and the rows: a manual click on the leftover message
-        // still sends it with the images attached.
-        self.logger.warn('Send retry timed out, message left in input for manual send');
-        return;
+        throw new Error('Send button readiness timed out; no click attempted');
       }
-      self.logger.debug('Send click was a no-op (page busy), retrying', { attempt });
-      self._sendWithDeliveryRetry(input, text, images, attempt + 1, startedAt);
-    }, delay);
+      await new Promise(resolve => setTimeout(resolve, CONFIG.sendRetryDelay));
+    }
   }
 
-  // Attach images through the page's program API (local-agent style pages
-  // expose window.addImageAttachments). No-op when the page has no support.
+  // Attachment failures must not fall back to a text-only submission.
   async addPageAttachments(images) {
-    if (!Array.isArray(images) || images.length === 0) return;
+    if (images === null || images === undefined) return;
+    if (!Array.isArray(images)) throw new Error('Images must be an array');
+    if (images.length === 0) return;
     if (typeof window.addImageAttachments !== 'function') {
-      this.logger.warn('Page has no addImageAttachments API, dropping images', { count: images.length });
-      return;
+      throw new Error('Page has no addImageAttachments API');
     }
-    try {
-      await window.addImageAttachments(images);
-    } catch (e) {
-      this.logger.warn('addImageAttachments failed', { error: e.toString() });
-    }
+    const result = await window.addImageAttachments(images);
+    if (result === false) throw new Error('Page rejected image attachments');
   }
 
   // Remove the agent-added attachment rows after the message was sent.

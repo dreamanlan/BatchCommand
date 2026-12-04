@@ -1022,6 +1022,25 @@ namespace DotNetLib
         {
             LogNoLock(s_StringBuilder.ToString());
         }
+        private static BatchCommand.Api.DslHost? s_DslHost;
+        private static BatchCommand.Api.DslHost Host {
+            get {
+                if (null == s_DslHost) {
+                    s_DslHost = new BatchCommand.Api.DslHost {
+                        Name = "dotnetapp",
+                        CmdLine = Environment.CommandLine,
+                        AppDir = AppContext.BaseDirectory,
+                        IsMac = OperatingSystem.IsMacOS(),
+                        BasePath = s_BasePath,
+                        NoSandbox = true,
+                        Log = LogNoLock,
+                        RegisterHostApis = RegisterBatchScriptApi,
+                    };
+                }
+                return s_DslHost;
+            }
+        }
+
         private static void TryLoadDSL()
         {
             BatchCommand.BatchScript.ClearDslErrors();
@@ -1033,22 +1052,13 @@ namespace DotNetLib
             else if (!Path.IsPathRooted(path)) {
                 path = Path.Combine(s_BasePath, path);
             }
-            var fi = new FileInfo(path);
-            if (fi.Exists) {
-                if (fi.LastWriteTime != tls_DslScriptTime || tls_DslScriptPath != path) {
-                    tls_DslScriptTime = fi.LastWriteTime;
-                    tls_DslScriptPath = path;
-                    BatchCommand.BatchScript.Load(fi.FullName);
-                    var imports = s_NativeApi?.Imports;
-                    if (null != imports) {
-                        BatchCommand.BatchScript.LoadImportFiles(imports);
-                    }
-
-                    LogNoLock("[csharp] Load dsl script: " + fi.FullName);
+            var host = Host;
+            host.BasePath = s_BasePath;
+            if (host.TryLoadDSL(Path.GetFullPath(path))) {
+                var imports = s_NativeApi?.Imports;
+                if (null != imports) {
+                    BatchCommand.BatchScript.LoadImportFiles(imports);
                 }
-            }
-            else {
-                LogNoLock("[csharp] Can't find dsl script: " + fi.FullName);
             }
         }
         private static void RegisterBatchScriptApi()
@@ -1062,8 +1072,7 @@ namespace DotNetLib
         private static void PrepareBatchScript()
         {
             if (!tls_BatchScriptInited) {
-                BatchCommand.BatchScript.Init();
-                RegisterBatchScriptApi();
+                Host.Prepare();
                 tls_BatchScriptInited = true;
             }
         }
@@ -1076,10 +1085,6 @@ namespace DotNetLib
 
         [ThreadStatic]
         private static bool tls_BatchScriptInited = false;
-        [ThreadStatic]
-        private static string? tls_DslScriptPath;
-        [ThreadStatic]
-        private static DateTime tls_DslScriptTime;
 
         private static string s_BasePath = string.Empty;
         private static int s_MainThreadId = 0;

@@ -1299,10 +1299,20 @@ class MeetingRoom {
       buf.set(new Uint8Array(ciphertext), salt.length + iv.length);
       const blob = new Blob([buf], { type: 'application/octet-stream' });
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(blob);
+      a.href = url;
       a.download = 'aiclaw_config_backup.enc';
-      a.click();
-      URL.revokeObjectURL(a.href);
+      a.style.display = 'none';
+      try {
+        document.body.appendChild(a);
+        a.click();
+        console.log('[Export] Download requested; file save is not confirmed.');
+      } finally {
+        setTimeout(function () {
+          a.remove();
+          URL.revokeObjectURL(url);
+        }, 60000);
+      }
     } catch (e) {
       alert('Export failed: ' + e.message);
     }

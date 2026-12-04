@@ -1,0 +1,19 @@
+{
+  "sites": [
+    {
+      "page_url_pattern": "^https://evaluation\\.woa\\.com/chat(?:[/?#].*)?$",
+      "transport": "cdp",
+      "cdp_endpoint": "http://127.0.0.1:9228",
+      "file_input_selector": ".vac-box-footer input[type=\"file\"][multiple]",
+      "text_input_selector": "#editable-content",
+      "submit_selector": ".vac-box-footer .vac-icon-textarea > .vac-svg-button:last-child",
+      "attachment_state_reader": {
+        "event": "change",
+        "scope_description": "Block (setup)",
+        "reference_name": "f",
+        "marker_function": "oe",
+        "snapshot_function": "function() { const files = this.value; if (!Array.isArray(files)) throw new Error('Attachment state is not an array'); return files.map(file => { if (!file || typeof file.name !== 'string' || typeof file.extension !== 'string') throw new Error('Invalid attachment name'); return { name: file.name + '.' + file.extension, size: file.size, loading: !(file.loading === undefined || file.loading === false), url: typeof file.localUrl === 'string' ? file.localUrl : null }; }); }"
+      }
+    }
+  ]
+}

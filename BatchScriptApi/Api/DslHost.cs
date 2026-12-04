@@ -139,13 +139,32 @@ namespace BatchCommand.Api
             }
         }
 
-        // Loads/reloads the dsl script for the current thread (timestamp based
+        // Loads BasePath/managed/DslScriptFile for the current thread, then
+        // runs the optional init_global_consts entry point when the script was
+        // (re)loaded. Returns true when the script was (re)loaded on this call.
+        public bool TryLoadDSL()
+        {
+            string path = Path.Combine(BasePath, "managed", DslScriptFile);
+            bool loaded = TryLoadDSL(path);
+            if (loaded) {
+                // Optional entry point: only call it when the script defines
+                // it (e.g. monitor.dsl does not).
+                if (BatchScript.Calculator.TryGetFuncInfo("init_global_consts", out _)) {
+                    BatchScript.Call("init_global_consts");
+                    CheckDslError();
+                }
+            }
+            return loaded;
+        }
+        // Loads/reloads the dsl script at the given full path (timestamp based
         // hot reload), refreshes globals and clears the api error buffer.
-        public void TryLoadDSL()
+        // init_global_consts is NOT called here: hosts that own the script
+        // lifecycle run their own entry point after a reload.
+        // Returns true when the script was (re)loaded on this call.
+        public bool TryLoadDSL(string path)
         {
             Prepare();
             bool loaded = false;
-            string path = Path.Combine(BasePath, "managed", DslScriptFile);
             var fi = new FileInfo(path);
             if (fi.Exists) {
                 if (fi.LastWriteTime != tls_ScriptTime || tls_ScriptPath != path) {
@@ -171,14 +190,7 @@ namespace BatchCommand.Api
             RefreshGlobalVars();
             ApiTextInfo.Error.Clear();
             ApiTextInfo.Tip.Clear();
-            if (loaded) {
-                // Optional entry point: only call it when the script defines
-                // it (e.g. monitor.dsl does not).
-                if (BatchScript.Calculator.TryGetFuncInfo("init_global_consts", out _)) {
-                    BatchScript.Call("init_global_consts");
-                    CheckDslError();
-                }
-            }
+            return loaded;
         }
 
         // Resets the common dsl globals from the host info, lets the host set

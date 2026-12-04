@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Allow this project to compile on macOS/Linux so the whole solution still builds there.
+         The output is only loaded at runtime on Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- Class libraries do not copy nuget dependencies by default; the host loads them at runtime
+         from this assembly's folder, so they must be present. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
+  </ItemGroup>
+
+  <!-- Deploy the bridge to the WebAgent managed dir after build, mirroring
+       the AgentCore csproj pattern (copy.dsl does the actual copying). -->
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+    <!-- Windows-only deployment copy step: BatchCommand.exe is a Windows apphost.
+         The copy fails when the host is running and holds the old files, so stop it first. -->
+    <Exec Condition="'$(OS)' == 'Windows_NT' And '$(SkipDeploy)' != 'true'" Command="$(ProjectDir)..\bin\Debug\net9.0\BatchCommand.exe $(ProjectDir)copy.dsl bat" />
+  </Target>
+
+</Project>

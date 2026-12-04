@@ -12,7 +12,7 @@
 8. 扩展括号对：`<: :>`、`[: :]`、`<% %>`、`[% %]`、`{% %}`、`<[% %]>`，仅标记不同，无预定义语义。
 9. 成员访问语法糖：对象名为函数名，成员为唯一参数。访问符：`.`/`.*`/`->`/`->*`/`::`。通常用`.`，括号用`()`/`[]`/`{}`，其它非必要不用。
 10. 注释：`//`（单行）、`/* */`（多行）、`#`（单行）。
-11. 控制流：`if`/`elif`(或`elseif`)/`else`、`while` 类C写法（`else if`写作`elif`，非嵌套）。迭代器`$$`是普通变量，循环开始应赋给局部变量防内层覆盖。`loop($ct){...};` 按次数；`loop_list($list){...};` 遍历列表；`loop_list($ht){$$.Key,$$.Value};` 遍历哈希；`for_each_value($a,$b,$c){...};` 遍历指定值列表。
+11. 控制流：`if`/`elif`(或`elseif`)/`else`、`while` 类C写法（`else if`写作`elif`，非嵌套）。迭代器`$$`是普通变量，循环开始应赋给局部变量防内层覆盖。`loop($ct){...};` 按次数；`loop_list($list){...};` 遍历列表；`loop_list($ht){$$.Key,$$.Value};` 遍历哈希；`for_each_value($a,$b,$c){...};` 遍历指定值列表。支持break/continue。
 12. 函数定义：`script(name)params($p1,$p2){stmts;};`，但metadsl代码块不能包含函数定义，函数定义只用于dsl脚本文件。
 13、返回：`return($r);`；单值非表达式可写`return $r;`；操作表达式必须用函数调用样式。
 14. `help("关键字");` 获取API帮助，返回的字符串是查询结果。
@@ -166,8 +166,8 @@ help("file","dir","process","command","diff");
 ```
 // @execute
 $str = new_string_builder();
-append_line($str, to_string(list_dirs(basepath))); // 无格式化串使用append_line
-append_format_line($str, "{0}", to_string(list_dirs(combine_path(basepath, "managed")))); // 有格式化串使用append_format_line
+append_line($str, to_string(list_dirs(base_path))); // 无格式化串使用append_line
+append_format_line($str, "{0}", to_string(list_dirs(combine_path(base_path, "managed")))); // 有格式化串使用append_format_line
 return(string_builder_to_string($str));
 ```
 
@@ -240,11 +240,14 @@ return(to_string($result));
 有几个api用来访问web或搜索web：fetch/http_get、http_post、donwload_file、web_search、everything_search
 write_file写入的文本文件会带BOM头，需要写入无BOM的文本文件使用write_file_no_bom
 二进制文件读写api：read_file_bytes、write_file_bytes、hex_to_bytes、bytes_to_hex、string_to_bytes、bytes_to_string、base64_to_bytes、bytes_to_base64
-send_message支持图片附件：send_command_to_inject("send_message", to_json({text: "消息文本", images: [图片1, 图片2]}));
-images数组每项为data URI（"data:image/png;base64,..."）或http(s)图片URL，可多张，图片会随消息一起发给LLM
-结合截图api可以把屏幕截图发给自己看，示例：
-playwright_screenshot($page_id, "d:/tmp/shot.png");
-send_command_to_inject("send_message", to_json({text: "请看这张截图", images: ["data:image/png;base64," + bytes_to_base64(read_file_bytes("d:/tmp/shot.png"))]}));
+统一图片发送入口：send_ai_images(text, source[, source2, ...]); 内部按来源页面配置分流，无需手动选择通道或编码 base64。
+source 支持宿主可读取的绝对图片路径、base64 data URI 或 HTTP(S) 图片URL；支持多图，单图最多20 MiB，格式为PNG、JPEG、GIF、WebP。
+send_ai_images 返回状态JSON字符串，保留其中的 task_id；created/dispatched/accepted/running 均不表示上传发送成功。
+get_ai_image_upload_status(taskId); 仅按原来源页面查询状态，不启动或重试；succeeded 表示发送完成判据成立，不表示AI已生成回复。
+图片失败不得降级纯文本；indeterminate 或等待超时不证明未发送，应查询原任务并核查页面，不得盲目重发。
+结合截图API可以把截图发给自己看；仅在截图成功、文件存在且配置有效时调用发送，示例：
+playwright_screenshot($page_id, "E:/tmp/shot.png");
+$upload_result = send_ai_images("请看这张截图", "E:/tmp/shot.png");
 
 **Playwright API**
 - playwright_is_running() - returns bool indicating whether playwright is started.
@@ -260,6 +263,15 @@ send_command_to_inject("send_message", to_json({text: "请看这张截图", imag
 - 使用help("playwright_")获取更多Playwright相关API：playwright_evaluate/playwright_frame_evaluate/playwright_cdp_new_tab/playwright_cdp_close_tab/playwright_cdp_evaluate等等
 playwright_start/playwright_cdp_start使用前记得先用playwright_stop关闭之前启动的playwright或者记得使用结束后stop
 
+**Computer Use API**
+操作本机桌面应用的接口，坐标为整个虚拟桌面的物理像素，左上角为原点，多显示器时允许负值。
+- desktop_screenshot(path) - 截取主显示器并保存为PNG图片。
+- desktop_list_windows([max_count]) / desktop_find_window(name) - 列出顶层窗口或按标题查找窗口，返回runtimeId与矩形。
+- desktop_activate_window(runtime_id) - 把窗口切换到前台。
+- desktop_click(x, y[, button, click_count]) - 在指定坐标点击鼠标。
+- desktop_type_text(text) / desktop_press_key(key) - 向焦点控件输入文本或按键（如 "ctrl+c"）。
+- 使用help("desktop_")获取其它Computer Use相关API：desktop_scroll/desktop_drag/desktop_get_window_rect/desktop_wait_window/desktop_find_controls/desktop_get_control_tree/desktop_set_control_value/desktop_control_action等等
+
 **其它工具**
 
 - `agent_get_project_identity("imate")` — 项目标识
@@ -273,7 +285,7 @@ playwright_start/playwright_cdp_start使用前记得先用playwright_stop关闭�
 - `calc_md5(path)` - 计算文件的md5值
 - `regex_escape(regex_str)` - 正则表达式转义，反向用`regex_unescape`
 - `json_escape(json_str[, bool_add_quotes])` - JSON转义，反向用`json_unescape`
-- skill目录：`list_dirs(combine_path(basepath, "skills"))`
+- skill目录：`list_dirs(combine_path(base_path, "skills"))`
 
 **语义/关键词搜索**
 

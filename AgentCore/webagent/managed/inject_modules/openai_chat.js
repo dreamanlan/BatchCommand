@@ -195,6 +195,7 @@
     // text, so callers retry until the in-flight send finishes.
     chatSendBusy: false,
     chatSendBusyAt: 0,
+    imageUploadTaskId: null,
     deferTimer: null,
     deferLastLogTs: 0,
 
@@ -463,6 +464,10 @@
   }
 
   function flushResults() {
+    if (ST.imageUploadTaskId) {
+      scheduleFlush();
+      return;
+    }
     // Residual unsent text: a previous chatSend left our own text in the
     // input box (handed control back for merge-before-send, or gave up on
     // the streaming hard cap). It equals lastAutoSentText, which is how we
@@ -896,6 +901,7 @@ get_openai_prompt}
   }
   function autoSendTick() {
     if (!ST.autoSendOn) return;
+    if (ST.imageUploadTaskId) return;
     const ta = pickVisible(SEL.inputTA);
     if (!ta) return;
     const text = getInputText(ta).trim();
@@ -974,8 +980,9 @@ get_openai_prompt}
     // box, retry instead of overwriting it. An in-flight send may wait
     // through a long model generation (SEND_STREAM_CAP_MS), so a busy flag
     // is only stale after that cap plus the normal 30s deadline.
-    if (ST.chatSendBusy) {
-      if (Date.now() - (ST.chatSendBusyAt || 0) > CFG.SEND_STREAM_CAP_MS + 35000) {
+    if (ST.chatSendBusy || ST.imageUploadTaskId) {
+      if (!ST.imageUploadTaskId &&
+          Date.now() - (ST.chatSendBusyAt || 0) > CFG.SEND_STREAM_CAP_MS + 35000) {
         warn('[chat] stale busy flag, force clear');
         ST.chatSendBusy = false;
       } else {
@@ -1291,12 +1298,58 @@ get_openai_prompt}
   /* ===========================================
      Section 13  processMessages  (main loop)
      =========================================== */
+  function canSendImageUpload(taskId) {
+    if (ST.paused || ST.historyPending || !ST.armed || ST.breakerOn ||
+        ST.chatSendBusy || isGenerating()) return false;
+    const input = pickVisible(SEL.inputTA);
+    if (!input) return false;
+    if (!getInputText(input).trim()) return true;
+    return !!taskId && !!window.AgentImageUpload &&
+      typeof window.AgentImageUpload.ownsTaskInput === 'function' &&
+      window.AgentImageUpload.ownsTaskInput(taskId, input) === true;
+  }
+
+  function drainImageUploadTask() {
+    if (ST.imageUploadTaskId || ST.pendingResults.length ||
+        !canSendImageUpload(null) ||
+        typeof relayTransport === 'undefined' || !relayTransport ||
+        typeof relayTransport.dequeueImageUploadTask !== 'function' ||
+        !window.AgentImageUpload ||
+        typeof window.AgentImageUpload.executeQueuedTask !== 'function') return;
+    const transport = relayTransport;
+    const consumer = window.MetaDSLBridge;
+    const executor = window.AgentImageUpload;
+    const item = transport.dequeueImageUploadTask();
+    if (!item) return;
+    const task = item.task;
+    if (!task || !transport.isImageUploadTaskTarget(task)) {
+      warn('[image] dequeued task identity rejected; no send attempted');
+      return;
+    }
+    const taskId = task.task_id;
+    ST.imageUploadTaskId = taskId;
+    const isCurrent = () => ST.imageUploadTaskId === taskId &&
+      window.MetaDSLBridge === consumer && window.AgentImageUpload === executor &&
+      typeof relayTransport !== 'undefined' && relayTransport === transport &&
+      transport.isImageUploadTaskTarget(task) === true;
+    Promise.resolve().then(() => executor.executeQueuedTask(task, {
+      isCurrent,
+      canSend: () => isCurrent() && canSendImageUpload(taskId)
+    })).catch(error => {
+      warn('[image] execution error; do not retry:', error);
+    }).finally(() => {
+      if (ST.imageUploadTaskId === taskId) ST.imageUploadTaskId = null;
+      if (window.MetaDSLBridge === consumer && ST.pendingResults.length) scheduleFlush();
+    });
+  }
+
   function processMessages() {
     if (ST.paused) return;
     // Load-race guard: while the history baseline is still waiting for the
     // chat list to render, stay idle so late-rendering history code blocks
     // cannot be treated as new and executed.
     if (ST.historyPending) return;
+    drainImageUploadTask();
     // Try to cache the real chatList parent now that DOM may have AI msgs.
     tryCacheChatList();
 
@@ -1460,6 +1513,9 @@ get_openai_prompt}
      =========================================== */
   window.MetaDSLBridge = {
     init,
+    isImageUploadConsumer: transport =>
+      typeof relayTransport !== 'undefined' && !!relayTransport &&
+      transport === relayTransport,
     state: () => ST,
     config: () => CFG,
     pause: () => { ST.paused = true; log('[ctl] paused'); },

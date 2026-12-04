@@ -84,7 +84,15 @@ class UserInputMonitor {
     return content.trim().length > 0;
   }
 
-  onUserStartTyping() {
+  onUserStartTyping(event) {
+    if (typeof this.pageAdapter.isAutomaticInputEvent === 'function' &&
+        this.pageAdapter.isAutomaticInputEvent(event) === true) return;
+    const imageUpload = window.AgentImageUpload;
+    if (imageUpload && typeof imageUpload.isTaskInputEvent === 'function' &&
+        imageUpload.isTaskInputEvent(event) === true) {
+      return;
+    }
+
     if (!this.isMonitoring) {
       this.logger.debug('Event received but not monitoring');
       return;

@@ -45,6 +45,48 @@ class RelayTransport {
     // Promise-based agent_call support (relayTransport.callAgent): id -> cb
     this.callId = 0;
     this.pendingCalls = new Map();
+    if (!window.agent_page_instance_id) {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      Object.defineProperty(window, 'agent_page_instance_id', {
+        value: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''),
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  captureRequestIdentity() {
+    return {
+      agentId: typeof window.agentId === 'string' ? window.agentId : '',
+      page_instance_id: window.agent_page_instance_id || '',
+      page_url: window.location.href
+    };
+  }
+
+  createPageBinding(agentId) {
+    return {
+      type: 'agent_bind',
+      agentId: agentId,
+      page_instance_id: window.agent_page_instance_id,
+      page_url: window.location.href
+    };
+  }
+
+  _bindControlPage() {
+    const identity = this.captureRequestIdentity();
+    if (!this.clientId || !identity.agentId.trim()) {
+      return false;
+    }
+    return this._cefQuery({
+      action: 'agent_send',
+      clientId: this.clientId,
+      message: JSON.stringify({ type: 'agent_bind', ...identity })
+    }, () => { }, (code, msg) => {
+      this.isConnected = false;
+      this.logger.warn('relay page binding failed (' + code + '): ' + msg);
+      this._giveUpOrRetry();
+    });
   }
 
   // ---- registration ----------------------------------------------------
@@ -65,12 +107,13 @@ class RelayTransport {
     const sent = this._cefQuery({
       action: 'agent_register',
       urlKey: this.urlKey,
-      agentId: ''  // control connection: envelope path, no agent_bind needed
+      agentId: ''  // Page-side binding also carries instance identity and URL.
     }, (clientId) => {
       this._clearRegisterTimer();
       this.clientId = clientId;
       this.isRunning = true;
       this.isConnected = true;
+      this._bindControlPage();
       this.logger.info('relay registered: ' + clientId + ' (' + this.urlKey + ')');
     }, (code, msg) => {
       this._clearRegisterTimer();
@@ -157,6 +200,7 @@ class RelayTransport {
       }
       if (state === 'connected') {
         this.isConnected = true;
+        this._bindControlPage();
         this.logger.info('relay resync: link is up, healed');
       } else if (state === 'failed' || state === 'unknown') {
         this.isConnected = false;
@@ -197,9 +241,13 @@ class RelayTransport {
   // auto-registers on load; a fresh browser needs ~15s to boot the standalone
   // AgentCore, so messages wait (up to ~18s) instead of being dropped.
 
-  _sendAgentEnvelope(type, id, func, args, attempt) {
+  _sendAgentEnvelope(type, id, func, args, attempt, identity) {
+    // Capture once; reconnect retries must retain the request owner.
+    if (!identity) {
+      identity = this.captureRequestIdentity();
+    }
     if (this.isConnected && this.clientId) {
-      const envelope = JSON.stringify({ type: type, id: id, func: func, args: args });
+      const envelope = JSON.stringify({ type: type, id: id, func: func, args: args, ...identity });
       if (this.queueMessage(envelope)) {
         return true;
       }
@@ -208,7 +256,7 @@ class RelayTransport {
     if (attempt < 60 && this.relayAvailable) {
       const self = this;
       setTimeout(function () {
-        self._sendAgentEnvelope(type, id, func, args, attempt + 1);
+        self._sendAgentEnvelope(type, id, func, args, attempt + 1, identity);
       }, 300);
       return false;
     }
@@ -250,6 +298,77 @@ class RelayTransport {
   // Promise-based agent_call (replaces the old synchronous
   // callMetaDSL('get_plan', ...) style getters in the adapters). Resolves
   // with the data string, rejects on failure/timeout.
+  // Dedicated reports use odd reply IDs, independent of adapter callbacks.
+  reportImageUploadState(task, status, error) {
+    if (!['accepted', 'running', 'succeeded', 'failed', 'indeterminate'].includes(status)) {
+      return Promise.reject(new Error('Invalid image upload report state'));
+    }
+    return this._requestImageUploadState(task, 'ai_image_upload_report',
+      { task_id: task && task.task_id, status: status, error: error || '' });
+  }
+
+  claimImageUploadExecution(task) {
+    return this._requestImageUploadState(task, 'ai_image_upload_claim',
+      { task_id: task && task.task_id });
+  }
+
+  startImageUploadExecution(task) {
+    return this._requestImageUploadState(task, 'ai_image_upload_start',
+      { task_id: task && task.task_id });
+  }
+
+  getImageUploadStatus(task) {
+    return this._requestImageUploadState(task, 'ai_image_upload_status',
+      { task_id: task && task.task_id });
+  }
+
+  // Confirmation timeout does not cancel delivery or retry the task.
+  _requestImageUploadState(task, command, params) {
+    const self = this;
+    if (!this.isImageUploadTaskTarget(task) ||
+        typeof task.task_id !== 'string' || !task.task_id.trim()) {
+      return Promise.reject(new Error('Image upload report origin rejected'));
+    }
+    const identity = this.captureRequestIdentity();
+    return new Promise(function (resolve, reject) {
+      const id = ++self.callId * 2 - 1;
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        reject(new Error('Image upload report ID exhausted'));
+        return;
+      }
+      let settled = false;
+      const timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        self.pendingCalls.delete(id);
+        reject(new Error('Image upload report confirmation timeout; delivery unknown'));
+      }, 30000);
+      self.pendingCalls.set(id, function (success, data, replyError) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        self.pendingCalls.delete(id);
+        if (success) resolve(data == null ? '' : String(data));
+        else reject(new Error(replyError || 'Image upload report rejected'));
+      });
+      try {
+        const message = JSON.stringify({
+          id: id,
+          command: command,
+          params: params
+        });
+        // The DSL sends the explicit business reply with the odd message ID.
+        self._sendAgentEnvelope('agent_call', 0, 'handle_agent_command',
+          [message], 0, identity);
+      } catch (sendError) {
+        settled = true;
+        clearTimeout(timer);
+        self.pendingCalls.delete(id);
+        reject(sendError);
+      }
+    });
+  }
+
   callAgent(funcName, args, timeoutMs) {
     const self = this;
     timeoutMs = timeoutMs || 8000;
@@ -285,8 +404,31 @@ class RelayTransport {
   // ---- reply queue (metadslWorker compatible surface) ------------------
 
   queueReply(message, noAgentMarker = false, channelId = null, images = null) {
-    this._pushReply({ message: message, noAgentMarker: noAgentMarker, channelId: channelId, images: images });
-    return true;
+    return this._pushReply({ message: message, noAgentMarker: noAgentMarker, channelId: channelId, images: images });
+  }
+
+  // Match all binding fields; missing identity must never imply broadcast.
+  isImageUploadTaskTarget(task) {
+    return !!task &&
+      typeof task.agentId === 'string' && task.agentId.trim().length > 0 &&
+      typeof window.agentId === 'string' && task.agentId === window.agentId &&
+      typeof task.page_instance_id === 'string' && task.page_instance_id.length > 0 &&
+      task.page_instance_id === window.agent_page_instance_id &&
+      typeof task.page_url === 'string' && task.page_url.length > 0 &&
+      task.page_url === window.location.href;
+  }
+
+  // Dedicated tasks retain their identity and never merge with text replies.
+  queueImageUploadTask(task) {
+    if (!task || typeof task.task_id !== 'string' || !task.task_id.trim()) {
+      this.logger.error('Invalid image upload task');
+      return false;
+    }
+    if (!this.isImageUploadTaskTarget(task)) {
+      this.logger.error('Image upload task rejected: page identity mismatch or missing');
+      return false;
+    }
+    return this._pushReply({ kind: 'image_upload_task', task: task });
   }
 
   // Bounded push: while the agent cannot drain the queue (relay down, page
@@ -294,10 +436,16 @@ class RelayTransport {
   // recovery. Oldest first, so the freshest result survives.
   _pushReply(item) {
     if (this.fromWorkerQueue.length >= this.maxReplyQueue) {
+      if (item.kind === 'image_upload_task' ||
+          this.fromWorkerQueue.some(entry => entry.kind === 'image_upload_task')) {
+        this.logger.error('relay reply queue full, rejected incoming item to preserve image tasks');
+        return false;
+      }
       this.fromWorkerQueue.shift();
       this.logger.warn('relay reply queue full (' + this.maxReplyQueue + '), dropped oldest');
     }
     this.fromWorkerQueue.push(item);
+    return true;
   }
 
   dequeueMessage() {
@@ -305,6 +453,14 @@ class RelayTransport {
       return this.fromWorkerQueue.shift();
     }
     return null;
+  }
+
+  dequeueImageUploadTask() {
+    const first = this.fromWorkerQueue[0];
+    if (!first || first.kind !== 'image_upload_task') {
+      return null;
+    }
+    return this.fromWorkerQueue.shift();
   }
 
   // Merge drain: dequeue queued replies merged into one item, so the state
@@ -319,10 +475,16 @@ class RelayTransport {
       return null;
     }
     const first = this.fromWorkerQueue.shift();
+    if (first.kind === 'image_upload_task') {
+      return first;
+    }
     const parts = [first];
     let total = String(first.message || '').length;
     while (this.fromWorkerQueue.length > 0) {
       const next = this.fromWorkerQueue[0];
+      if (next.kind === 'image_upload_task') {
+        break;
+      }
       const nextLen = String(next.message || '').length;
       if (total + nextLen + 2 > maxLen) {
         break;
@@ -406,6 +568,7 @@ class RelayTransport {
     }
     if (msg.state === 'connected') {
       this.isConnected = true;
+      this._bindControlPage();
       this.logger.info('relay connected');
     } else if (msg.state === 'reconnecting' || msg.state === 'connecting') {
       // Link-layer retry on the SAME connection (same client id): keep the
@@ -466,6 +629,19 @@ class RelayTransport {
       return true;
     }
     if (msg.type === 'agent_command') {
+      if (msg.command === 'ai_image_upload_task') {
+        try {
+          if (typeof window !== 'undefined' && window.AgentImageUpload &&
+              typeof window.AgentImageUpload.receiveTask === 'function') {
+            window.AgentImageUpload.receiveTask(msg.params || {}, this);
+          } else {
+            this.logger.error('Image upload receiver unavailable; task not executed');
+          }
+        } catch (e) {
+          this.logger.error('Image upload receiver failed: ' + String(e));
+        }
+        return true;
+      }
       if (typeof window !== 'undefined' && typeof window.onAgentCommand === 'function') {
         const payload = { command: msg.command, params: msg.params || {} };
         window.onAgentCommand(JSON.stringify(payload));
@@ -570,7 +746,7 @@ class RelaySlot {
       relayTransport._cefQuery({
         action: 'agent_send',
         clientId: clientId,
-        message: JSON.stringify({ type: 'agent_bind', agentId: self.agentId })
+        message: JSON.stringify(relayTransport.createPageBinding(self.agentId))
       }, function () { }, function () { });
       if (self.readyState !== RelaySlot._OPEN) {
         self.readyState = RelaySlot._OPEN;
@@ -731,7 +907,7 @@ class RelaySlot {
             relayTransport._cefQuery({
               action: 'agent_send',
               clientId: this.clientId,
-              message: JSON.stringify({ type: 'agent_bind', agentId: this.agentId })
+              message: JSON.stringify(relayTransport.createPageBinding(this.agentId))
             }, function () { }, function () { });
           }
           if (this.readyState !== RelaySlot._OPEN) {
@@ -746,8 +922,12 @@ class RelaySlot {
         }
         return;
       }
-      // Envelopes are not expected on slot connections (raw code path only);
-      // log and drop.
+      // Commands also arrive on the originating raw DSL connection.
+      if (msg && msg.type === 'agent_command') {
+        relayTransport._dispatchAgentEnvelope(message);
+        return;
+      }
+      // Other envelopes are not expected on slot connections; log and drop.
       if (msg && msg.type) {
         this.loggerWarn('unexpected envelope on slot connection: ' + msg.type);
         return;

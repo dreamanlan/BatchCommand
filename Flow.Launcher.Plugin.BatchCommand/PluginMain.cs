@@ -311,7 +311,9 @@ public sealed class Main : IAsyncPlugin, IContextMenu, IAsyncReloadable, IPlugin
         vargs.Add(s_Context.CurrentPluginMetadata.ID);
         vargs.Add(BoxedValue.FromObject(s_Context.CurrentPluginMetadata));
         vargs.Add(BoxedValue.FromObject(s_Context));
-        BatchScript.Run(dslPath, vargs);
+        Host.BasePath = s_Context.CurrentPluginMetadata.PluginDirectory;
+        Host.TryLoadDSL(dslPath);
+        BatchScript.Call("main", vargs);
         BatchScript.RecycleCalculatorValueList(vargs);
         CheckDslError();
         Log("Reload Dsl from thread {0}", Thread.CurrentThread.ManagedThreadId);
@@ -651,13 +653,8 @@ public sealed class Main : IAsyncPlugin, IContextMenu, IAsyncReloadable, IPlugin
         FlushLog("ScriptThread");
         FreeConsole();
     }
-    private static void InitScript()
+    private static void RegisterHostApis()
     {
-        s_ScriptThreadId = Thread.CurrentThread.ManagedThreadId;
-        Log("Script Thread {0}", s_ScriptThreadId);
-        FlushLog("InitScript");
-
-        BatchScript.Init();
         BatchScript.Register("max_artificial_score", "max_artificial_score()", new ExpressionFactoryHelper<MaxArtificialScoreExp>());
         BatchScript.Register("set_sync_execution_type", "set_sync_execution_type(type), 0--rendering 1--message 2--dispatcher", new ExpressionFactoryHelper<MainThreadSyncExecutionTypeExp>());
         BatchScript.Register("folder_dialog", "folder_dialog(desc[,int_spec_dir_enum])", new ExpressionFactoryHelper<FolderDialogExp>());
@@ -694,6 +691,32 @@ public sealed class Main : IAsyncPlugin, IContextMenu, IAsyncReloadable, IPlugin
         BatchScript.Register("everything_regex", "everything_regex api", new ExpressionFactoryHelper<EverythingRegexExp>());
         BatchScript.Register("everything_sort", "everything_sort api", new ExpressionFactoryHelper<EverythingSortExp>());
         BatchScript.Register("everything_search", "everything_search api", new ExpressionFactoryHelper<EverythingSearchExp>());
+    }
+
+    private static BatchCommand.Api.DslHost s_DslHost;
+    private static BatchCommand.Api.DslHost Host {
+        get {
+            if (null == s_DslHost) {
+                s_DslHost = new BatchCommand.Api.DslHost {
+                    Name = "flowlauncher",
+                    CmdLine = Environment.CommandLine,
+                    AppDir = AppContext.BaseDirectory,
+                    IsMac = OperatingSystem.IsMacOS(),
+                    Log = msg => Log("{0}", msg),
+                    RegisterHostApis = RegisterHostApis,
+                };
+            }
+            return s_DslHost;
+        }
+    }
+
+    private static void InitScript()
+    {
+        s_ScriptThreadId = Thread.CurrentThread.ManagedThreadId;
+        Log("Script Thread {0}", s_ScriptThreadId);
+        FlushLog("InitScript");
+
+        Host.Prepare();
 
         ReloadDsl();
     }

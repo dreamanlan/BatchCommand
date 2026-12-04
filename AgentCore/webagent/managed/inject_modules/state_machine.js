@@ -597,6 +597,31 @@ class AgentExecutingState extends State {
           ? worker.dequeueMergedMessage(CONFIG.maxMergedMessageLen)
           : worker.dequeueMessage();
         if (item) {
+          if (item.kind === 'image_upload_task') {
+            if (typeof worker.isImageUploadTaskTarget !== 'function' ||
+                !worker.isImageUploadTaskTarget(item.task)) {
+              this.warn('Image upload task rejected: originating page identity mismatch');
+              continue;
+            }
+            const executor = window.AgentImageUpload;
+            if (!executor || typeof executor.executeQueuedTask !== 'function') {
+              this.warn('Image upload task rejected: executor unavailable; no text sent');
+              continue;
+            }
+            try {
+              await executor.executeQueuedTask(item.task, {
+                isCurrent: isCurrent,
+                canSend: () => isCurrent() &&
+                  !this.monitor.userInputMonitor.hasUserInput &&
+                  !this.monitor.userInputMonitor.isUserTyping &&
+                  !this.checkLLMResponding()
+              });
+            } catch (error) {
+              this.warn('Image upload task failed: ' + String(error));
+            }
+            if (!isCurrent()) return;
+            continue;
+          }
           this.info('Received MetaDSL execution result from C# (merged: ' + (item.mergedCount || 1) + ')');
           if (item.channelId && window.Relay && window.Relay.ws) { window.Relay.ws._lastChannelId = item.channelId; }
           const rawMessages = item.rawMessages || [item.rawMessage];

@@ -110,6 +110,65 @@ namespace AgentCore.Core
             }
         }
 
+        // A successful return only means the originating send delegate was invoked.
+        // It is not an acknowledgement of delivery, upload, or submission.
+        internal static bool SendCommandToPageContext(DslContext context, string command, string paramsJson)
+        {
+            if (context == null ||
+                string.IsNullOrWhiteSpace(context.AgentId) ||
+                string.IsNullOrWhiteSpace(context.PageInstanceId) ||
+                string.IsNullOrWhiteSpace(context.PageUrl) ||
+                string.IsNullOrWhiteSpace(command)) {
+                MetaDslExecutor.AppendApiErrorInfoLine("A complete originating page context and command are required.");
+                return false;
+            }
+
+            try {
+                using var doc = System.Text.Json.JsonDocument.Parse(paramsJson);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) {
+                    MetaDslExecutor.AppendApiErrorInfoLine("Page command parameters must be a JSON object.");
+                    return false;
+                }
+                string json = "{\"type\":\"agent_command\",\"command\":" +
+                    System.Text.Json.JsonSerializer.Serialize(command) +
+                    ",\"params\":" + doc.RootElement.GetRawText() + "}";
+                context.Send(json);
+                return true;
+            }
+            catch (Exception ex) {
+                MetaDslExecutor.AppendApiErrorInfoLine("Page command dispatch failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        // No broadcast fallback; true is not a delivery acknowledgement.
+        internal static bool SendResponseToPageContext(DslContext? context,
+            long id, bool success, string data, string error)
+        {
+            if (context == null ||
+                string.IsNullOrWhiteSpace(context.AgentId) ||
+                string.IsNullOrWhiteSpace(context.PageInstanceId) ||
+                string.IsNullOrWhiteSpace(context.PageUrl)) {
+                MetaDslExecutor.AppendApiErrorInfoLine("A complete originating page context is required for the response.");
+                return false;
+            }
+            try {
+                var payload = new Dictionary<string, object?> {
+                    ["type"] = "agent_result",
+                    ["id"] = id,
+                    ["success"] = success,
+                    ["data"] = data,
+                    ["error"] = error,
+                };
+                context.Send(JsonHelper.ToJson(payload));
+                return true;
+            }
+            catch (Exception ex) {
+                MetaDslExecutor.AppendApiErrorInfoLine("Page response dispatch failed: " + ex.Message);
+                return false;
+            }
+        }
+
         private static void Send(string json)
         {
             var ctx = MetaDslExecutor.CurrentContext;

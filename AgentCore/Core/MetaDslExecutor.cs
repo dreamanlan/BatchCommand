@@ -709,10 +709,16 @@ namespace AgentCore.Core
     /// </summary>
     internal sealed class DslContext
     {
-        internal DslContext(Action<string> send)
+        internal DslContext(Action<string> send, string agentId = "", string pageInstanceId = "", string pageUrl = "")
         {
             Send = send;
+            AgentId = agentId;
+            PageInstanceId = pageInstanceId;
+            PageUrl = pageUrl;
         }
+        internal string AgentId { get; }
+        internal string PageInstanceId { get; }
+        internal string PageUrl { get; }
         // Fire-and-forget send to the originating connection; drops and logs when the connection is gone.
         internal Action<string> Send { get; }
     }

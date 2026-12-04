@@ -30,6 +30,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Flow.Launcher.Plugin.BatchC
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BatchScriptApi", "BatchScriptApi\BatchScriptApi.csproj", "{03C9E070-6E2D-6339-FA17-14D4AAB0E766}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeskBridgeWin", "DeskBridgeWin\DeskBridgeWin.csproj", "{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -324,6 +326,26 @@ Global
 		{03C9E070-6E2D-6339-FA17-14D4AAB0E766}.Release|x64.Build.0 = Release|Any CPU
 		{03C9E070-6E2D-6339-FA17-14D4AAB0E766}.Release|x86.ActiveCfg = Release|Any CPU
 		{03C9E070-6E2D-6339-FA17-14D4AAB0E766}.Release|x86.Build.0 = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|ARM.ActiveCfg = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|ARM.Build.0 = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|ARM64.ActiveCfg = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|ARM64.Build.0 = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|x64.Build.0 = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Debug|x86.Build.0 = Debug|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|ARM.ActiveCfg = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|ARM.Build.0 = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|ARM64.ActiveCfg = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|ARM64.Build.0 = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|x64.ActiveCfg = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|x64.Build.0 = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|x86.ActiveCfg = Release|Any CPU
+		{F59A9FF4-E09F-4629-BBDF-C2C0F53ACCC6}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

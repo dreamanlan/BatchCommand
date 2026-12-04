@@ -829,6 +829,67 @@ class UIController {
         return added;
     }
 
+    async prepareStrictImages(images, canProceed) {
+        if (!Array.isArray(images) || images.length === 0) {
+            throw new Error('Strict image preparation requires attachments');
+        }
+        if (typeof canProceed !== 'function') {
+            throw new Error('Strict image preparation requires a send guard');
+        }
+        const sources = images.slice();
+        const apiType = this.apiClient.getConfig().apiType;
+        const apiKey = this.getImgbbApiKey();
+        const uploadEnabled = apiType === 'knot'
+            || !!(this.elements.imgbbUploadToggle && this.elements.imgbbUploadToggle.checked);
+        const expiration = this.elements.imgbbTimeSelect
+            ? parseInt(this.elements.imgbbTimeSelect.value, 10) : 3600;
+        const guard = () => {
+            if (canProceed() !== true || this.apiClient.getConfig().apiType !== apiType) {
+                throw new Error('Strict image preparation is no longer safe');
+            }
+        };
+        const requireUrl = (value) => {
+            if (typeof value !== 'string' || !value || value !== value.trim()) {
+                throw new Error('Invalid strict image URL');
+            }
+            let url;
+            try { url = new URL(value); } catch (error) {
+                throw new Error('Invalid strict image URL');
+            }
+            if (!['http:', 'https:'].includes(url.protocol)) {
+                throw new Error('Strict image URL requires HTTP(S)');
+            }
+            return value;
+        };
+        const prepared = [];
+        for (const source of sources) {
+            guard();
+            if (typeof source !== 'string' || !source || source !== source.trim()) {
+                throw new Error('Invalid strict image source');
+            }
+            const dataUri = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/]+={0,2})$/i.exec(source);
+            let value = source;
+            if (dataUri) {
+                try {
+                    if (!atob(dataUri[1]).length) throw new Error('Empty image');
+                } catch (error) {
+                    throw new Error('Invalid image base64 payload');
+                }
+                if (uploadEnabled) {
+                    if (!apiKey) throw new Error('Strict image upload requires an ImgBB key');
+                    value = requireUrl(await this.uploadToImgbb(dataUri[1], apiKey, expiration));
+                    guard();
+                }
+            } else {
+                requireUrl(source);
+            }
+            prepared.push(value);
+        }
+        guard();
+        this.apiClient.validateStrictImages([{ role: 'user', content: 'image validation' }], prepared);
+        return prepared;
+    }
+
     attachmentLabel(value) {
         if (this.isImageDataUri(value)) {
             const semi = value.indexOf(';');
@@ -914,14 +975,35 @@ class UIController {
         this.apiClient.abort();
     }
 
-    async handleSendMessage() {
+    async handleSendMessage(strictRequest) {
+        const strict = !!strictRequest && strictRequest.strictImages === true;
+        const submissionState = strict ? { submitted: false } : null;
         if (this.isProcessing) {
+            if (strict) throw new Error('LocalAgent is processing another request');
             return;
         }
 
-        const content = this.getEditableText(this.elements.editableContent).trim();
+        const currentInput = this.getEditableText(this.elements.editableContent).trim();
+        const content = strict
+            ? (typeof strictRequest.text === 'string' ? strictRequest.text.trim() : '')
+            : currentInput;
         if (!content) {
+            if (strict) throw new Error('Strict image send requires text');
             return;
+        }
+
+        let strictImages = null;
+        if (strict) {
+            if (typeof strictRequest.canProceed !== 'function' ||
+                strictRequest.canProceed() !== true) {
+                throw new Error('Strict image request is no longer safe');
+            }
+            if (currentInput || this.getImageUrls().length > 0) {
+                throw new Error('Existing input or attachments prevent strict image send');
+            }
+            strictImages = Array.isArray(strictRequest.images) ? strictRequest.images.slice() : [];
+            this.apiClient.validateConfig();
+            this.apiClient.validateStrictImages([{ role: 'user', content }], strictImages);
         }
 
         // Check if API is configured
@@ -930,6 +1012,7 @@ class UIController {
             && config.apiType !== 'local_openai'
             && config.apiType !== 'ollama';
         if (requiresKey && !config.apiKey) {
+            if (strict) throw new Error('Please configure your API key first');
             this.showError('Please configure your API key first');
             this.showConfigModal();
             return;
@@ -947,8 +1030,8 @@ class UIController {
         this.elements.editableContent.textContent = '';
         this.updateSendButtonState();
 
-        // Show loading indicator
-        this.showLoading();
+        // Strict requests show loading only after submission guards pass.
+        if (!strict) this.showLoading();
 
         let fullResponse = '';
         let assistantMessageId = null;
@@ -967,7 +1050,7 @@ class UIController {
             fullResponse = '';
             let fullReasoning = '';
             const contextRounds = this.messageHandler.getContextConfig().contextRounds;
-            const imageUrls = this.getImageUrls();
+            const imageUrls = strict ? strictImages : this.getImageUrls();
             await this.apiClient.sendMessage(messages, (chunk, accumulated, kind) => {
                 if (kind === 'reasoning') {
                     fullReasoning = accumulated;
@@ -976,7 +1059,16 @@ class UIController {
                     fullResponse = accumulated;
                     this.updateAssistantMessage(assistantMessageId, accumulated);
                 }
-            }, contextRounds, imageUrls);
+            }, contextRounds, imageUrls, strict ? {
+                strictImages: true,
+                submissionState: submissionState,
+                onSubmitting: () => this.showLoading(),
+                canProceed: () => {
+                    return strictRequest.canProceed() === true &&
+                        !this.getEditableText(this.elements.editableContent).trim() &&
+                        this.getImageUrls().length === 0;
+                }
+            } : undefined);
 
             // Make sure the reasoning block ends up collapsed even if no
             // answer text arrived (rare edge case).
@@ -988,8 +1080,18 @@ class UIController {
 
             // Save assistant response
             this.messageHandler.addMessage('assistant', fullResponse);
+            if (strict) return { success: true, submitted: submissionState.submitted };
 
         } catch (error) {
+            if (strict) {
+                const failure = new Error(
+                    error instanceof Error ? error.message : String(error),
+                    { cause: error });
+                failure.submitted = submissionState.submitted;
+                failure.imageUploadStatus = submissionState.submitted
+                    ? 'indeterminate' : 'failed';
+                throw failure;
+            }
             if (error.message === 'Request cancelled') {
                 // User clicked Stop: save partial response if any
                 if (uiLogger) uiLogger.info('Generation stopped by user, partial response length:', { length: fullResponse.length });

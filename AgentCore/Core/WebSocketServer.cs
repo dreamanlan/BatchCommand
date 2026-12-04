@@ -19,7 +19,7 @@ namespace AgentCore.Core
     public class WebSocketServer : IDisposable
     {
         private HttpListener _listener = null!;
-        private ConcurrentQueue<(string message, WebSocket client)> _receiveQueue;
+        private ConcurrentQueue<(string message, WebSocket client, DslContext context, string instanceKey)> _receiveQueue;
         private List<WebSocket> _clients;
         private CancellationTokenSource _cancellationTokenSource;
         private Thread? _tickThread;
@@ -77,6 +77,7 @@ namespace AgentCore.Core
         // instead of the server default. Used by the single-page adapters'
         // execution slots once everything is multiplexed on the relay port.
         private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, string> _clientAgentIds = new();
+        private readonly ConcurrentDictionary<WebSocket, (string instanceId, string url)> _clientPages = new();
 
         /// <summary>
         /// Event fired when a client connects
@@ -93,7 +94,7 @@ namespace AgentCore.Core
         /// </summary>
         public WebSocketServer()
         {
-            _receiveQueue = new ConcurrentQueue<(string, WebSocket)>();
+            _receiveQueue = new ConcurrentQueue<(string, WebSocket, DslContext, string)>();
             _clients = new List<WebSocket>();
             _cancellationTokenSource = new CancellationTokenSource();
             // Route connect/disconnect notifications to the agent main thread
@@ -341,13 +342,16 @@ namespace AgentCore.Core
                             if (result.EndOfMessage)
                             {
                                 var message = Encoding.UTF8.GetString(messageBuilder.GetBuffer(), 0, (int)messageBuilder.Length);
-                                if (TryGetAgentEnvelope(message, out long envelopeId, out string? envelopeFunc, out List<BoxedValue>? envelopeArgs)) {
+                                if (TryGetAgentEnvelope(message, out long envelopeId, out string? envelopeFunc, out List<BoxedValue>? envelopeArgs, out string? requestAgentId, out string? requestPageInstanceId, out string? requestPageUrl)) {
                                     if (envelopeFunc == "@bind") {
                                         // Bind this connection to an agent id for the raw
                                         // MetaDSL path (per-connection instance resolution).
                                         string bindAgentId = (envelopeArgs != null && envelopeArgs.Count > 0) ? (envelopeArgs[0].AsString ?? string.Empty) : string.Empty;
                                         if (!string.IsNullOrEmpty(bindAgentId)) {
                                             _clientAgentIds[webSocket] = bindAgentId;
+                                            _clientPages[webSocket] = (
+                                                envelopeArgs != null && envelopeArgs.Count > 1 ? envelopeArgs[1].AsString ?? string.Empty : string.Empty,
+                                                envelopeArgs != null && envelopeArgs.Count > 2 ? envelopeArgs[2].AsString ?? string.Empty : string.Empty);
                                             AgentCore.Instance.Logger.Info($"Client bound to agent '{bindAgentId}'");
                                         }
                                     }
@@ -355,14 +359,26 @@ namespace AgentCore.Core
                                         // Structured agent_call/agent_notify envelope: execute the
                                         // named dsl function on the agent main thread, replies go back
                                         // through this connection.
-                                        var ctx = new DslContext(m => { _ = SendToClientAsync(webSocket, m); });
+                                        string contextAgentId = requestAgentId ?? (_clientAgentIds.TryGetValue(webSocket, out var contextBoundAgentId)
+                                            ? contextBoundAgentId : AgentId);
+                                        _clientPages.TryGetValue(webSocket, out var contextPage);
+                                        string contextPageInstanceId = requestAgentId != null ? requestPageInstanceId ?? string.Empty : contextPage.instanceId ?? string.Empty;
+                                        string contextPageUrl = requestAgentId != null ? requestPageUrl ?? string.Empty : contextPage.url ?? string.Empty;
+                                        var ctx = new DslContext(m => { _ = SendToClientAsync(webSocket, m); }, contextAgentId,
+                                            contextPageInstanceId, contextPageUrl);
                                         MetaDslExecutor.EnqueueAgentCall(envelopeId, envelopeFunc!, envelopeArgs ?? new List<BoxedValue>(), ctx);
                                         AgentCore.Instance.Logger.Debug($"Agent envelope received from client, queued to main thread (func: {envelopeFunc}, id: {envelopeId})");
                                     }
                                 }
                                 else {
                                     // Raw MetaDSL code: existing worker pool path.
-                                    _receiveQueue.Enqueue((message, webSocket));
+                                    string rawAgentId = _clientAgentIds.TryGetValue(webSocket, out var rawBoundAgentId)
+                                        ? rawBoundAgentId : AgentId;
+                                    _clientPages.TryGetValue(webSocket, out var rawPage);
+                                    var rawContext = new DslContext(m => { _ = SendToClientAsync(webSocket, m); }, rawAgentId,
+                                        rawPage.instanceId ?? string.Empty, rawPage.url ?? string.Empty);
+                                    string rawInstanceKey = string.IsNullOrEmpty(rawAgentId) ? _port.ToString() : rawAgentId;
+                                    _receiveQueue.Enqueue((message, webSocket, rawContext, rawInstanceKey));
                                     AgentCore.Instance.Logger.Debug($"Message received from client, queued (length: {message.Length})");
                                 }
                                 messageBuilder.SetLength(0);
@@ -393,6 +409,7 @@ namespace AgentCore.Core
                     }
                     _contextRounds.TryRemove(webSocket, out _);
                     _clientAgentIds.TryRemove(webSocket, out _);
+                    _clientPages.TryRemove(webSocket, out _);
 
                     try
                     {
@@ -421,11 +438,15 @@ namespace AgentCore.Core
         /// raw MetaDSL worker path. JSON objects inside args are passed to dsl
         /// as raw JSON strings.
         /// </summary>
-        private static bool TryGetAgentEnvelope(string message, out long id, out string? func, out List<BoxedValue>? args)
+        private static bool TryGetAgentEnvelope(string message, out long id, out string? func, out List<BoxedValue>? args,
+            out string? requestAgentId, out string? requestPageInstanceId, out string? requestPageUrl)
         {
             id = 0;
             func = null;
             args = null;
+            requestAgentId = null;
+            requestPageInstanceId = null;
+            requestPageUrl = null;
             if (string.IsNullOrEmpty(message) || message[0] != '{') {
                 return false;
             }
@@ -448,7 +469,13 @@ namespace AgentCore.Core
                         var bindId = bindEl.GetString();
                         if (!string.IsNullOrEmpty(bindId)) {
                             func = "@bind";
-                            args = new List<BoxedValue> { BoxedValue.FromString(bindId) };
+                            string pageInstanceId = root.TryGetProperty("page_instance_id", out var pageIdEl)
+                                && pageIdEl.ValueKind == System.Text.Json.JsonValueKind.String ? pageIdEl.GetString() ?? string.Empty : string.Empty;
+                            string pageUrl = root.TryGetProperty("page_url", out var pageUrlEl)
+                                && pageUrlEl.ValueKind == System.Text.Json.JsonValueKind.String ? pageUrlEl.GetString() ?? string.Empty : string.Empty;
+                            args = new List<BoxedValue> {
+                                BoxedValue.FromString(bindId), BoxedValue.FromString(pageInstanceId), BoxedValue.FromString(pageUrl)
+                            };
                             return true;
                         }
                     }
@@ -457,6 +484,13 @@ namespace AgentCore.Core
                 if (type != "agent_call" && type != "agent_notify") {
                     return false;
                 }
+                // Request identity is independent of the shared control connection.
+                requestAgentId = root.TryGetProperty("agentId", out var requestAgentEl)
+                    && requestAgentEl.ValueKind == System.Text.Json.JsonValueKind.String ? requestAgentEl.GetString() : null;
+                requestPageInstanceId = root.TryGetProperty("page_instance_id", out var requestPageIdEl)
+                    && requestPageIdEl.ValueKind == System.Text.Json.JsonValueKind.String ? requestPageIdEl.GetString() : null;
+                requestPageUrl = root.TryGetProperty("page_url", out var requestPageUrlEl)
+                    && requestPageUrlEl.ValueKind == System.Text.Json.JsonValueKind.String ? requestPageUrlEl.GetString() : null;
                 if (!root.TryGetProperty("func", out var funcEl) || funcEl.ValueKind != System.Text.Json.JsonValueKind.String) {
                     return false;
                 }
@@ -547,9 +581,7 @@ namespace AgentCore.Core
                                 // Determine whether to append context for this round.
                                 // Instance is keyed by agent id: per-connection agent_bind
                                 // first, then the server default, then the port number.
-                                string instKey = _clientAgentIds.TryGetValue(msg.client, out var boundAgentId)
-                                    ? boundAgentId
-                                    : (string.IsNullOrEmpty(AgentId) ? _port.ToString() : AgentId);
+                                string instKey = msg.instanceKey;
                                 var inst = AgentCore.Instance.GetInstance(instKey);
                                 int maxRounds = inst?.MaxContextRounds ?? 3;
                                 int rounds = _contextRounds.AddOrUpdate(msg.client, 0, (_, old) => old + 1);
@@ -558,7 +590,7 @@ namespace AgentCore.Core
                                 if (inst != null) inst.CurContextRounds = 0;
 
                                 // Bind async callback delivery to the originating connection
-                                MetaDslExecutor.PushContext(new DslContext(message => { _ = SendToClientAsync(msg.client, message); }));
+                                MetaDslExecutor.PushContext(msg.context);
                                 string result;
                                 try {
                                     result = ExecuteMetaDSLInWorker(msg.message, appendContext, inst);

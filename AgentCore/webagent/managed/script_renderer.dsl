@@ -154,6 +154,7 @@ script(cache_inject_sources)params()
     cache_inj($dir, "project_panel.js");
     cache_inj($dir, "spellcheck.js");
     cache_inj($dir, "relay_transport.js");
+    cache_inj($dir, "image_upload.js");
     cache_inj($dir, "main.js");
     cache_inj($dir, "hyarena_opus.js");
     cache_inj($dir, "venus_llm.js");
@@ -202,6 +203,7 @@ script(on_renderer_load_end)params($url,$httpStatusCode,$isMainFrame)
         $sb = new_string_builder();
         append_line($sb, "(function() {");
         append_line($sb, "  'use strict';");
+        append_line($sb, "  window.agentId = 'webagent';");
         append_line($sb, "  let bridge = null;");
         append_line($sb, "  let pageAdapter = null;");
         append_line($sb, "  let metadslMonitor = null;");
@@ -225,6 +227,7 @@ script(on_renderer_load_end)params($url,$httpStatusCode,$isMainFrame)
         append_line($sb, inj_read("project_panel.js"));
         append_line($sb, inj_read("spellcheck.js"));
         append_line($sb, inj_read("relay_transport.js"));
+        append_line($sb, inj_read("image_upload.js"));
         append_line($sb, inj_read("main.js"));
         append_line($sb, "})();");
         $code = string_builder_to_string($sb);
@@ -287,6 +290,7 @@ script(on_renderer_load_end)params($url,$httpStatusCode,$isMainFrame)
         $sb = new_string_builder();
         append_line($sb, inj_read("openai_chat.js"));
         append_line($sb, inj_read("relay_transport.js"));
+        append_line($sb, inj_read("image_upload.js"));
         append_line($sb, inj_read("relay_agent_lite.js"));
         $code = string_builder_to_string($sb);
         native_log("[dsl] on_renderer_load_end: injecting {0} bytes of JS code", strlen($code));

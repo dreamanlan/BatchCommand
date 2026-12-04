@@ -552,8 +552,70 @@ class APIClient {
         return { reasoning, text };
     }
 
-    async sendMessage(messages, onChunk, contextRounds, imageUrls) {
+    validateStrictImages(messages, imageUrls) {
+        if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
+            throw new Error('Strict image send requires attachments');
+        }
+        if (!Array.isArray(messages) || !messages.some((m) => m && m.role === 'user')) {
+            throw new Error('Strict image send requires a user message');
+        }
+        const apiType = this.config.apiType;
+        if (!['openai', 'local_openai', 'claude', 'knot', 'ollama'].includes(apiType)) {
+            throw new Error('Unsupported strict image backend');
+        }
+        for (const value of imageUrls) {
+            if (typeof value !== 'string' || !value || value !== value.trim()) {
+                throw new Error('Invalid strict image attachment');
+            }
+            const dataUri = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/]+={0,2})$/i.exec(value);
+            if (dataUri) {
+                if (apiType === 'knot') throw new Error('Knot requires uploaded image URLs');
+                try {
+                    if (!atob(dataUri[1]).length) throw new Error('Empty image');
+                } catch (error) {
+                    throw new Error('Invalid image base64 payload');
+                }
+                continue;
+            }
+            let url;
+            try { url = new URL(value); } catch (error) {
+                throw new Error('Invalid image URL');
+            }
+            if (!['http:', 'https:'].includes(url.protocol) || apiType === 'ollama') {
+                throw new Error('Image format is unsupported by this backend');
+            }
+        }
+    }
+
+    async submitChatRequest(endpoint, init, options) {
+        if (!options || options.strictImages !== true) {
+            return await fetch(endpoint, init);
+        }
+        const state = options.submissionState;
+        if (typeof options.canProceed !== 'function' ||
+            !state || typeof state !== 'object' ||
+            state.submitted !== false) {
+            throw new Error('Invalid or already submitted strict image request');
+        }
+        if (options.canProceed() !== true) {
+            throw new Error('Strict image request is no longer safe to submit');
+        }
+        if (init.signal && init.signal.aborted) {
+            throw new Error('Strict image request was cancelled before submission');
+        }
+        if (typeof options.onSubmitting === 'function') {
+            options.onSubmitting();
+        }
+        // A fetch failure cannot prove that the server did not receive the request.
+        state.submitted = true;
+        return await fetch(endpoint, init);
+    }
+
+    async sendMessage(messages, onChunk, contextRounds, imageUrls, options) {
         this.validateConfig();
+        if (options && options.strictImages === true) {
+            this.validateStrictImages(messages, imageUrls);
+        }
 
         // Create new abort controller for this request
         this.abortController = new AbortController();
@@ -561,13 +623,13 @@ class APIClient {
         this.lastRunInfo = null;
 
         if (this.config.apiType === 'openai' || this.config.apiType === 'local_openai') {
-            return await this.sendOpenAIMessage(messages, onChunk, imageUrls);
+            return await this.sendOpenAIMessage(messages, onChunk, imageUrls, options);
         } else if (this.config.apiType === 'claude') {
-            return await this.sendClaudeMessage(messages, onChunk, imageUrls);
+            return await this.sendClaudeMessage(messages, onChunk, imageUrls, options);
         } else if (this.config.apiType === 'knot') {
-            return await this.sendKnotMessage(messages, onChunk, imageUrls);
+            return await this.sendKnotMessage(messages, onChunk, imageUrls, options);
         } else if (this.config.apiType === 'ollama') {
-            return await this.sendOllamaMessage(messages, onChunk, imageUrls);
+            return await this.sendOllamaMessage(messages, onChunk, imageUrls, options);
         } else {
             throw new Error('Unsupported API type: ' + this.config.apiType);
         }
@@ -654,7 +716,7 @@ class APIClient {
         return out;
     }
 
-    async sendOpenAIMessage(messages, onChunk, imageUrls) {
+    async sendOpenAIMessage(messages, onChunk, imageUrls, options) {
         // For 'openai' the endpoint is used as-is. For 'local_openai' we accept
         // either a base URL (http://localhost:11434) or a full URL and normalize
         // it to '<base>/v1/chat/completions' automatically.
@@ -682,12 +744,12 @@ class APIClient {
             headers['Authorization'] = `Bearer ${this.config.apiKey}`;
         }
 
-        const response = await fetch(endpoint, {
+        const response = await this.submitChatRequest(endpoint, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(requestBody),
             signal: this.abortController.signal
-        });
+        }, options);
 
         if (!response.ok) {
             const error = await response.text();
@@ -705,7 +767,7 @@ class APIClient {
      * The response is NDJSON: one JSON object per line, each containing
      * { message: { role, content }, done } until 'done' is true.
      */
-    async sendOllamaMessage(messages, onChunk, imageUrls) {
+    async sendOllamaMessage(messages, onChunk, imageUrls, options) {
         let endpoint = this.getEndpoint();
         endpoint = this.resolveOllamaEndpoint(endpoint);
 
@@ -737,12 +799,12 @@ class APIClient {
             headers['Authorization'] = `Bearer ${this.config.apiKey}`;
         }
 
-        const response = await fetch(endpoint, {
+        const response = await this.submitChatRequest(endpoint, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(requestBody),
             signal: this.abortController.signal
-        });
+        }, options);
 
         if (!response.ok) {
             const error = await response.text();
@@ -840,7 +902,7 @@ class APIClient {
         return fullResponse;
     }
 
-    async sendClaudeMessage(messages, onChunk, imageUrls) {
+    async sendClaudeMessage(messages, onChunk, imageUrls, options) {
         const endpoint = this.getEndpoint();
 
         // Convert OpenAI format to Claude format
@@ -858,7 +920,7 @@ class APIClient {
             stream: true
         };
 
-        const response = await fetch(endpoint, {
+        const response = await this.submitChatRequest(endpoint, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -867,7 +929,7 @@ class APIClient {
             },
             body: JSON.stringify(requestBody),
             signal: this.abortController.signal
-        });
+        }, options);
 
         if (!response.ok) {
             const error = await response.text();
@@ -877,7 +939,7 @@ class APIClient {
         return await this.handleStreamResponse(response, onChunk, 'claude');
     }
 
-    async sendKnotMessage(messages, onChunk, imageUrls) {
+    async sendKnotMessage(messages, onChunk, imageUrls, options) {
         const endpoint = this.getEndpoint();
 
         // Conversation mode: continue the server-side session with only the
@@ -1031,7 +1093,7 @@ class APIClient {
         this.lastRunInfo = null;
         const sessionRound = continueSession ? this.conversationRound + 1 : 1;
         try {
-            const fullResponse = await this.sendKnotRequest(endpoint, headers, requestBody, onChunk);
+            const fullResponse = await this.sendKnotRequest(endpoint, headers, requestBody, onChunk, options);
             const info = this.knotRunInfo;
             if (apiLogger) apiLogger.info('Knot run usage:', {
                 continueSession: continueSession,
@@ -1070,13 +1132,13 @@ class APIClient {
         }
     }
 
-    async sendKnotRequest(endpoint, headers, requestBody, onChunk) {
-        const response = await fetch(endpoint, {
+    async sendKnotRequest(endpoint, headers, requestBody, onChunk, options) {
+        const response = await this.submitChatRequest(endpoint, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(requestBody),
             signal: this.abortController.signal
-        });
+        }, options);
 
         // Check for HTTP errors
         if (!response.ok) {

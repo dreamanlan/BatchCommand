@@ -123,6 +123,15 @@ namespace AgentCore
             BatchCommand.BatchScript.Register("parse_agent_command", "parse_agent_command(jsonData)", new ExpressionFactoryHelper<ParseAgentCommandExp>());
             BatchCommand.BatchScript.Register("parse_agent_notification", "parse_agent_notification(jsonData)", new ExpressionFactoryHelper<ParseAgentNotificationExp>());
             BatchCommand.BatchScript.Register("send_command_to_inject", "send_command_to_inject(command, paramsJson)", new ExpressionFactoryHelper<SendCommandToInjectExp>());
+            BatchCommand.BatchScript.Register("send_ai_images", "send_ai_images(text, source[, source2, ...]) - create and dispatch an image task for the exact originating page; returns task status JSON, not an upload acknowledgement; never retry automatically on unknown delivery", new ExpressionFactoryHelper<SendAiImagesExp>());
+            BatchCommand.BatchScript.Register("configure_ai_image_upload", "configure_ai_image_upload(configJson) - set an in-memory configuration snapshot for the originating agent; does not upload or send", new ExpressionFactoryHelper<ConfigureAiImageUploadExp>());
+            BatchCommand.BatchScript.Register("configure_ai_image_upload_file", "configure_ai_image_upload_file(absolutePath) - load a JSON configuration snapshot for the originating agent; does not upload or send", new ExpressionFactoryHelper<ConfigureAiImageUploadFileExp>());
+            BatchCommand.BatchScript.Register("get_ai_image_upload_status", "get_ai_image_upload_status(taskId) - query a retained task for the exact originating page; does not upload or retry", new ExpressionFactoryHelper<GetAiImageUploadStatusExp>());
+            BatchCommand.BatchScript.Register("report_ai_image_upload_state", "report_ai_image_upload_state(taskId, status, error) - report a page task state for the exact originating page; does not dispatch or retry", new ExpressionFactoryHelper<ReportAiImageUploadStateExp>());
+            BatchCommand.BatchScript.Register("handle_ai_image_upload_report", "handle_ai_image_upload_report(messageId, taskId, status, error) - process a page state report and reply without broadcast fallback; return indicates response dispatch only", new ExpressionFactoryHelper<HandleAiImageUploadReportExp>());
+            BatchCommand.BatchScript.Register("handle_ai_image_upload_claim", "handle_ai_image_upload_claim(messageId, taskId) - claim execution once for the exact originating page and reply without broadcast fallback; does not upload or retry", new ExpressionFactoryHelper<HandleAiImageUploadClaimExp>());
+            BatchCommand.BatchScript.Register("handle_ai_image_upload_start", "handle_ai_image_upload_start(messageId, taskId) - start claimed CDP execution once for the exact originating page; response success indicates start acceptance, not upload success", new ExpressionFactoryHelper<HandleAiImageUploadStartExp>());
+            BatchCommand.BatchScript.Register("handle_ai_image_upload_status", "handle_ai_image_upload_status(messageId, taskId) - query a task for the exact originating page and reply without broadcast fallback; does not upload or retry", new ExpressionFactoryHelper<HandleAiImageUploadStatusExp>());
             BatchCommand.BatchScript.Register("build_agent_response", "build_agent_response(messageId, success, data, error)", new ExpressionFactoryHelper<BuildAgentResponseExp>());
             BatchCommand.BatchScript.Register("send_response_to_inject", "send_response_to_inject(responseJson)", new ExpressionFactoryHelper<SendResponseToInjectExp>());
             BatchCommand.BatchScript.Register("start_auto_plan", "start_auto_plan() - start the auto plan loop (planning reminders) on the main page", new ExpressionFactoryHelper<StartAutoPlanExp>());
@@ -190,6 +199,9 @@ namespace AgentCore
 
             // Playwright Browser Automation API
             PlaywrightApi.RegisterApis();
+
+            // Desktop Automation API (computer use: mouse, keyboard, windows, screenshot)
+            DesktopApi.RegisterApis();
 
             // Agent State API
             AgentStateApi.RegisterApis();

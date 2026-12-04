@@ -812,7 +812,21 @@ namespace GlslRewriter
         }
         private static void InitBatchScript()
         {
-            BatchCommand.BatchScript.Init();
+            var dslHost = new BatchCommand.Api.DslHost {
+                Name = "glslrewriter",
+                CmdLine = Environment.CommandLine,
+                BasePath = Environment.CurrentDirectory,
+                AppDir = AppContext.BaseDirectory,
+                IsMac = OperatingSystem.IsMacOS(),
+                Log = msg => Console.WriteLine(msg),
+                RegisterHostApis = RegisterHostApis,
+            };
+            dslHost.Prepare();
+            BatchCommand.BatchScript.SetOnTryGetVariable(VariableTable.TryGetVariable);
+            BatchCommand.BatchScript.SetOnTrySetVariable(VariableTable.TrySetVariable);
+        }
+        private static void RegisterHostApis()
+        {
             BatchCommand.BatchScript.Register("shader", "shader(code1,code2,...) api", new ExpressionFactoryHelper<ShaderExp>());
             BatchCommand.BatchScript.Register("add_svar", "add_svar(name,val[,dim_for_array]) api", new ExpressionFactoryHelper<AddShaderVarExp>());
             BatchCommand.BatchScript.Register("set_svar", "set_svar(var_code,val) api", new ExpressionFactoryHelper<SetShaderVarExp>());
@@ -822,8 +836,6 @@ namespace GlslRewriter
             BatchCommand.BatchScript.Register("rand_color", "rand_color() api", new ExpressionFactoryHelper<RandColorExp>());
             BatchCommand.BatchScript.Register("rand_uv", "rand_uv(dim) api", new ExpressionFactoryHelper<RandUVExp>());
             BatchCommand.BatchScript.Register("rand_size", "rand_size(max_v) or rand_size(max_x,max_y) or rand_size(max_x,max_y,max_z) or rand_size(max_x,max_y,max_z,max_w) api", new ExpressionFactoryHelper<RandSizeExp>());
-            BatchCommand.BatchScript.SetOnTryGetVariable(VariableTable.TryGetVariable);
-            BatchCommand.BatchScript.SetOnTrySetVariable(VariableTable.TrySetVariable);
         }
         private static void InteractiveComputing()
         {

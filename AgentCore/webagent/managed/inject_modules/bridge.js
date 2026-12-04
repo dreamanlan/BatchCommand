@@ -142,9 +142,13 @@ class AgentBridge {
     return commandId;
   }
 
-  _dispatchCommand(commandId, message, attempt) {
+  _dispatchCommand(commandId, message, attempt, identity) {
+    if (!identity) {
+      identity = relayTransport.captureRequestIdentity();
+    }
     if (this._isRelayReady()) {
       const envelope = relayTransport.createAgentCommandEnvelope(JSON.stringify(message));
+      Object.assign(envelope, identity);
       if (relayTransport.queueMessage(JSON.stringify(envelope))) {
         return;
       }
@@ -162,7 +166,7 @@ class AgentBridge {
     if (attempt < 200 && this._isRelayPending()) {
       const self = this;
       setTimeout(function () {
-        self._dispatchCommand(commandId, message, attempt + 1);
+        self._dispatchCommand(commandId, message, attempt + 1, identity);
       }, 300);
       return;
     }
@@ -208,12 +212,16 @@ class AgentBridge {
     this._dispatchNotification(message, 0);
   }
 
-  _dispatchNotification(message, attempt) {
+  _dispatchNotification(message, attempt, identity) {
+    if (!identity) {
+      identity = relayTransport.captureRequestIdentity();
+    }
     if (this._isRelayReady()) {
       const envelope = {
         type: 'agent_notify',
         func: 'handle_agent_notification',
-        args: [JSON.stringify(message)]
+        args: [JSON.stringify(message)],
+        ...identity
       };
       if (relayTransport.queueMessage(JSON.stringify(envelope))) {
         return;
@@ -229,7 +237,7 @@ class AgentBridge {
     if (attempt < 200 && this._isRelayPending()) {
       const self = this;
       setTimeout(function () {
-        self._dispatchNotification(message, attempt + 1);
+        self._dispatchNotification(message, attempt + 1, identity);
       }, 300);
       return;
     }

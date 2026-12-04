@@ -46,6 +46,34 @@ const mainLogger = window.logger ? window.logger.createLogger('Main') : null;
                 }
             },
 
+            sendStrictImageMessage: async function (request, canProceed) {
+                if (!request || typeof request.text !== 'string' || !request.text.trim() ||
+                    !Array.isArray(request.images) || request.images.length === 0 ||
+                    typeof canProceed !== 'function') {
+                    throw new Error('Invalid strict image message request');
+                }
+                const text = request.text;
+                const sources = request.images.slice();
+                const guard = () => {
+                    if (canProceed() !== true || uiController.isProcessing ||
+                        uiController.getEditableText(uiController.elements.editableContent).trim() ||
+                        uiController.getImageUrls().length > 0) {
+                        throw new Error('LocalAgent strict image send is no longer safe');
+                    }
+                    return true;
+                };
+                guard();
+                apiClient.validateConfig();
+                const images = await uiController.prepareStrictImages(sources, guard);
+                guard();
+                return await uiController.handleSendMessage({
+                    strictImages: true,
+                    text: text,
+                    images: images,
+                    canProceed: canProceed
+                });
+            },
+
             getLastResponse: function () {
                 const lastMsg = messageHandler.getLastMessage();
                 return lastMsg && lastMsg.role === 'assistant' ? lastMsg.content : null;
@@ -106,6 +134,15 @@ const mainLogger = window.logger ? window.logger.createLogger('Main') : null;
                 uiController.clearAgentAttachments();
             }
         };
+
+        // Dedicated command map; never fall back to ordinary text sending.
+        window.AgentLLM.strictImageCommands = Object.freeze(Object.assign(
+            Object.create(null), {
+                send_message: (request, canProceed) =>
+                    window.AgentLLM.sendStrictImageMessage(request, canProceed),
+                send_strict_image_message: (request, canProceed) =>
+                    window.AgentLLM.sendStrictImageMessage(request, canProceed)
+            }));
 
         // Also expose setDialogPrompt directly on window for inject.js compatibility
         window.setDialogPrompt = function (prompt) {

@@ -38,7 +38,7 @@ namespace AgentCore.Core
         /// Get the full native library filename for the current platform.
         /// On Windows: {name}.dll, on macOS: lib{name}.dylib, on Linux: lib{name}.so
         /// </summary>
-        private static string GetNativeLibraryFileName(string baseName)
+        internal static string GetNativeLibraryFileName(string baseName)
         {
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 return $"{baseName}.dll";
@@ -52,13 +52,10 @@ namespace AgentCore.Core
         /// </summary>
         private static void Log(string level, string message)
         {
-            lock (_lock)
-            {
-                if (_logsFlushed && Core.AgentCore.IsInitialized)
-                {
+            lock (_lock) {
+                if (_logsFlushed && Core.AgentCore.IsInitialized) {
                     // AgentCore is ready, log directly
-                    switch (level.ToLower())
-                    {
+                    switch (level.ToLower()) {
                         case "info":
                             Core.AgentCore.Instance.Logger.Info(message);
                             break;
@@ -73,8 +70,7 @@ namespace AgentCore.Core
                             break;
                     }
                 }
-                else
-                {
+                else {
                     // Cache the log for later
                     _logCache.Add((level, message));
                 }
@@ -87,15 +83,12 @@ namespace AgentCore.Core
         /// </summary>
         public static void FlushLogsToLogger()
         {
-            lock (_lock)
-            {
+            lock (_lock) {
                 if (_logsFlushed || !Core.AgentCore.IsInitialized)
                     return;
 
-                foreach (var (level, message) in _logCache)
-                {
-                    switch (level.ToLower())
-                    {
+                foreach (var (level, message) in _logCache) {
+                    switch (level.ToLower()) {
                         case "info":
                             Core.AgentCore.Instance.Logger.Info(message);
                             break;
@@ -121,19 +114,17 @@ namespace AgentCore.Core
         /// First tries Assembly.GetExecutingAssembly().Location, then falls back
         /// to the stored _managedDir path (for HostCLR environments).
         /// </summary>
-        private static string? GetAgentCoreDir()
+        internal static string? GetAgentCoreDir()
         {
             var location = Assembly.GetExecutingAssembly().Location;
-            if (!string.IsNullOrEmpty(location))
-            {
+            if (!string.IsNullOrEmpty(location)) {
                 var dir = Path.GetDirectoryName(location);
                 if (!string.IsNullOrEmpty(dir))
                     return dir;
             }
 
             // Fallback to stored managed directory path
-            if (!string.IsNullOrEmpty(_managedDir))
-            {
+            if (!string.IsNullOrEmpty(_managedDir)) {
                 Log("info", $"[NativeLibraryLoader] Using fallback managed directory: {_managedDir}");
                 return _managedDir;
             }
@@ -150,20 +141,17 @@ namespace AgentCore.Core
         /// where assemblies may be loaded from byte arrays).</param>
         public static void Initialize(string? basePath = null)
         {
-            lock (_lock)
-            {
+            lock (_lock) {
                 if (_initialized)
                     return;
 
                 // Store managed directory path as fallback for Assembly.Location
-                if (!string.IsNullOrEmpty(basePath))
-                {
+                if (!string.IsNullOrEmpty(basePath)) {
                     _managedDir = Path.Combine(basePath, "managed");
                     Log("info", $"[NativeLibraryLoader] Managed directory fallback set to: {_managedDir}");
                 }
 
-                try
-                {
+                try {
                     // Preload Everything64 native DLL for file search
                     PreloadEverythingDll();
 
@@ -190,8 +178,7 @@ namespace AgentCore.Core
                     _initialized = true;
                     Log("info", "[NativeLibraryLoader] TreeSitter native library resolver initialized");
                 }
-                catch (Exception ex)
-                {
+                catch (Exception ex) {
                     Log("error", $"[NativeLibraryLoader] Failed to initialize: {ex.Message}");
                     throw;
                 }
@@ -203,9 +190,8 @@ namespace AgentCore.Core
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 return;
 
-            try
-            {
-var agentCoreDir = GetAgentCoreDir();
+            try {
+                var agentCoreDir = GetAgentCoreDir();
                 if (string.IsNullOrEmpty(agentCoreDir))
                     return;
 
@@ -213,8 +199,7 @@ var agentCoreDir = GetAgentCoreDir();
                 var nativeDir = Path.Combine(agentCoreDir, "runtimes", rid, "native");
                 var dllPath = Path.Combine(nativeDir, "Everything.dll");
 
-                if (!File.Exists(dllPath))
-                {
+                if (!File.Exists(dllPath)) {
                     Log("warning", $"[NativeLibraryLoader] Everything.dll not found at: {dllPath}");
                     return;
                 }
@@ -224,8 +209,7 @@ var agentCoreDir = GetAgentCoreDir();
                 else
                     Log("warning", $"[NativeLibraryLoader] Failed to preload Everything.dll from {dllPath}");
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Exception preloading Everything.dll: {ex.Message}");
             }
         }
@@ -235,11 +219,9 @@ var agentCoreDir = GetAgentCoreDir();
 
         private static void PreloadSqliteDll()
         {
-            try
-            {
+            try {
                 var agentCoreDir = GetAgentCoreDir();
-                if (string.IsNullOrEmpty(agentCoreDir))
-                {
+                if (string.IsNullOrEmpty(agentCoreDir)) {
                     Log("warning", "[NativeLibraryLoader] Cannot determine AgentCore directory, cannot preload SQLite");
                     return;
                 }
@@ -251,20 +233,17 @@ var agentCoreDir = GetAgentCoreDir();
                 var libName = GetNativeLibraryFileName("e_sqlite3");
                 var libPath = Path.Combine(nativeDir, libName);
 
-                if (!File.Exists(libPath))
-                {
+                if (!File.Exists(libPath)) {
                     Log("warning", $"[NativeLibraryLoader] {libName} not found at: {libPath}");
                     return;
                 }
 
                 // Step 1: Preload the native e_sqlite3 library into the process
-                if (NativeLibrary.TryLoad(libPath, out _))
-                {
+                if (NativeLibrary.TryLoad(libPath, out _)) {
                     Log("info", $"[NativeLibraryLoader] Successfully preloaded {libName} from {libPath}");
                     _sqliteNativeLibPath = libPath;
                 }
-                else
-                {
+                else {
                     Log("warning", $"[NativeLibraryLoader] Failed to preload {libName} from {libPath}");
                     return;
                 }
@@ -272,12 +251,10 @@ var agentCoreDir = GetAgentCoreDir();
                 // Step 2: Register DllImportResolver for the SQLitePCLRaw provider assembly.
                 // In HostCLR environments, the default DllImport probing paths may not include
                 // the runtimes/<rid>/native directory, causing P/Invoke calls to e_sqlite3 to fail.
-                try
-                {
+                try {
                     RegisterSqliteDllImportResolver();
                 }
-                catch (Exception resolverEx)
-                {
+                catch (Exception resolverEx) {
                     Log("warning", $"[NativeLibraryLoader] Failed to register SQLite DllImportResolver: {resolverEx.Message}");
                 }
 
@@ -285,28 +262,23 @@ var agentCoreDir = GetAgentCoreDir();
                 // This must happen BEFORE SqliteConnection's static constructor runs,
                 // otherwise the cctor will attempt Batteries_V2.Init() via reflection
                 // which may fail in custom host environments.
-                try
-                {
+                try {
                     SQLitePCL.Batteries_V2.Init();
                     Log("info", "[NativeLibraryLoader] SQLitePCL.Batteries_V2.Init() succeeded");
                 }
-                catch (Exception initEx)
-                {
+                catch (Exception initEx) {
                     Log("warning", $"[NativeLibraryLoader] SQLitePCL.Batteries_V2.Init() failed: {initEx.Message}");
                     // Fallback: try to manually set the provider
-                    try
-                    {
+                    try {
                         SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_e_sqlite3());
                         Log("info", "[NativeLibraryLoader] Manually set SQLitePCL provider (SQLite3Provider_e_sqlite3) succeeded");
                     }
-                    catch (Exception providerEx)
-                    {
+                    catch (Exception providerEx) {
                         Log("error", $"[NativeLibraryLoader] Failed to manually set SQLitePCL provider: {providerEx.Message}");
                     }
                 }
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Exception preloading SQLite native library: {ex.Message}");
             }
         }
@@ -322,18 +294,14 @@ var agentCoreDir = GetAgentCoreDir();
                 return;
 
             // Register resolver for already-loaded assemblies
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) {
                 var name = asm.GetName().Name;
-                if (name != null && name.Contains("SQLitePCLRaw.provider"))
-                {
-                    try
-                    {
+                if (name != null && name.Contains("SQLitePCLRaw.provider")) {
+                    try {
                         NativeLibrary.SetDllImportResolver(asm, SqliteDllImportResolver);
                         Log("info", $"[NativeLibraryLoader] Registered SQLite DllImportResolver for {name}");
                     }
-                    catch (InvalidOperationException)
-                    {
+                    catch (InvalidOperationException) {
                         // Resolver already set for this assembly, ignore
                         Log("info", $"[NativeLibraryLoader] DllImportResolver already set for {name}");
                     }
@@ -347,15 +315,12 @@ var agentCoreDir = GetAgentCoreDir();
         private static void OnSqliteAssemblyLoad(object? sender, AssemblyLoadEventArgs args)
         {
             var name = args.LoadedAssembly.GetName().Name;
-            if (name != null && name.Contains("SQLitePCLRaw.provider"))
-            {
-                try
-                {
+            if (name != null && name.Contains("SQLitePCLRaw.provider")) {
+                try {
                     NativeLibrary.SetDllImportResolver(args.LoadedAssembly, SqliteDllImportResolver);
                     Log("info", $"[NativeLibraryLoader] Registered SQLite DllImportResolver for late-loaded {name}");
                 }
-                catch (InvalidOperationException)
-                {
+                catch (InvalidOperationException) {
                     // Already set
                 }
             }
@@ -364,8 +329,7 @@ var agentCoreDir = GetAgentCoreDir();
         private static IntPtr SqliteDllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
         {
             // Only handle e_sqlite3 requests
-            if (libraryName == "e_sqlite3" && !string.IsNullOrEmpty(_sqliteNativeLibPath))
-            {
+            if (libraryName == "e_sqlite3" && !string.IsNullOrEmpty(_sqliteNativeLibPath)) {
                 if (NativeLibrary.TryLoad(_sqliteNativeLibPath, out IntPtr handle))
                     return handle;
             }
@@ -379,8 +343,7 @@ var agentCoreDir = GetAgentCoreDir();
 
         private static void PreloadOnnxRuntimeDlls()
         {
-            try
-            {
+            try {
                 var agentCoreDir = GetAgentCoreDir();
                 if (string.IsNullOrEmpty(agentCoreDir))
                     return;
@@ -391,12 +354,10 @@ var agentCoreDir = GetAgentCoreDir();
                 // Load providers_shared first as it is a dependency of onnxruntime
                 // On macOS, providers_shared may not exist (only onnxruntime itself)
                 string[] baseNames = { "onnxruntime_providers_shared", "onnxruntime" };
-                foreach (var baseName in baseNames)
-                {
+                foreach (var baseName in baseNames) {
                     var libName = GetNativeLibraryFileName(baseName);
                     var libPath = Path.Combine(nativeDir, libName);
-                    if (!File.Exists(libPath))
-                    {
+                    if (!File.Exists(libPath)) {
                         Log("info", $"[NativeLibraryLoader] {libName} not found at: {libPath}, skipping");
                         continue;
                     }
@@ -413,19 +374,16 @@ var agentCoreDir = GetAgentCoreDir();
                     // can satisfy the rpath lookup. We use a hard link (or copy as fallback) to
                     // avoid having to re-codesign the dylib (which would be required if we used
                     // install_name_tool to rewrite the id).
-                    if (baseName == "onnxruntime" && RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-                    {
+                    if (baseName == "onnxruntime" && RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
                         TryMaterializeOnnxRuntimeInstallNameAlias(libPath);
                     }
 
-                    if (NativeLibrary.TryLoad(libPath, out IntPtr handle))
-                    {
+                    if (NativeLibrary.TryLoad(libPath, out IntPtr handle)) {
                         Log("info", $"[NativeLibraryLoader] Successfully preloaded {libName} from {libPath}");
                         if (baseName == "onnxruntime")
                             _onnxRuntimeHandle = handle;
                     }
-                    else
-                    {
+                    else {
                         Log("warning", $"[NativeLibraryLoader] Failed to preload {libName} from {libPath}");
                     }
                 }
@@ -435,17 +393,14 @@ var agentCoreDir = GetAgentCoreDir();
                 // This works regardless of install_name / RID-based probing quirks, especially in
                 // HostCLR environments where the assembly may be loaded from byte arrays
                 // (Assembly.Location is empty, so the runtime can't infer runtimes/<rid>/native).
-                try
-                {
+                try {
                     RegisterOnnxRuntimeDllImportResolver();
                 }
-                catch (Exception resolverEx)
-                {
+                catch (Exception resolverEx) {
                     Log("warning", $"[NativeLibraryLoader] Failed to register OnnxRuntime DllImportResolver: {resolverEx.Message}");
                 }
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Exception preloading OnnxRuntime native libraries: {ex.Message}");
             }
         }
@@ -458,19 +413,16 @@ var agentCoreDir = GetAgentCoreDir();
         /// </summary>
         private static void TryMaterializeOnnxRuntimeInstallNameAlias(string libPath)
         {
-            try
-            {
+            try {
                 string? installName = ReadDylibInstallName(libPath);
-                if (string.IsNullOrEmpty(installName))
-                {
+                if (string.IsNullOrEmpty(installName)) {
                     Log("info", $"[NativeLibraryLoader] Could not read install_name from {libPath}, skipping alias materialization");
                     return;
                 }
 
                 string installBaseName = Path.GetFileName(installName);
                 string actualBaseName = Path.GetFileName(libPath);
-                if (string.Equals(installBaseName, actualBaseName, StringComparison.Ordinal))
-                {
+                if (string.Equals(installBaseName, actualBaseName, StringComparison.Ordinal)) {
                     // install_name already matches the on-disk filename, nothing to do
                     return;
                 }
@@ -480,8 +432,7 @@ var agentCoreDir = GetAgentCoreDir();
                     return;
 
                 string aliasPath = Path.Combine(nativeDir, installBaseName);
-                if (File.Exists(aliasPath))
-                {
+                if (File.Exists(aliasPath)) {
                     Log("info", $"[NativeLibraryLoader] OnnxRuntime install_name alias already exists: {aliasPath}");
                     return;
                 }
@@ -489,25 +440,21 @@ var agentCoreDir = GetAgentCoreDir();
                 Log("info", $"[NativeLibraryLoader] Creating OnnxRuntime install_name alias '{installBaseName}' -> '{actualBaseName}' in {nativeDir}");
 
                 // Try hard link first (cheap, no extra disk space, no re-codesign needed)
-                if (TryCreateHardLink(libPath, aliasPath))
-                {
+                if (TryCreateHardLink(libPath, aliasPath)) {
                     Log("info", $"[NativeLibraryLoader] Successfully created hard link: {aliasPath}");
                     return;
                 }
 
                 // Fallback: copy the file
-                try
-                {
+                try {
                     File.Copy(libPath, aliasPath, overwrite: false);
                     Log("info", $"[NativeLibraryLoader] Successfully copied dylib to alias: {aliasPath}");
                 }
-                catch (Exception copyEx)
-                {
+                catch (Exception copyEx) {
                     Log("warning", $"[NativeLibraryLoader] Failed to copy dylib alias '{aliasPath}': {copyEx.Message}");
                 }
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("warning", $"[NativeLibraryLoader] TryMaterializeOnnxRuntimeInstallNameAlias failed: {ex.Message}");
             }
         }
@@ -518,13 +465,11 @@ var agentCoreDir = GetAgentCoreDir();
 
         private static bool TryCreateHardLink(string source, string target)
         {
-            try
-            {
+            try {
                 int rc = PosixLink(source, target);
                 return rc == 0;
             }
-            catch
-            {
+            catch {
                 return false;
             }
         }
@@ -536,8 +481,7 @@ var agentCoreDir = GetAgentCoreDir();
         /// </summary>
         private static string? ReadDylibInstallName(string path)
         {
-            try
-            {
+            try {
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var br = new BinaryReader(fs);
 
@@ -545,12 +489,10 @@ var agentCoreDir = GetAgentCoreDir();
 
                 // Fat / universal binary: walk arch slices and parse the first one we can read.
                 // FAT_MAGIC = 0xCAFEBABE (big-endian on disk), FAT_MAGIC_64 = 0xCAFEBABF.
-                if (magic == 0xBEBAFECA || magic == 0xBFBAFECA)
-                {
+                if (magic == 0xBEBAFECA || magic == 0xBFBAFECA) {
                     bool is64 = magic == 0xBFBAFECA;
                     uint nfat = ReadUInt32BigEndian(br);
-                    for (int i = 0; i < nfat; i++)
-                    {
+                    for (int i = 0; i < nfat; i++) {
                         // fat_arch / fat_arch_64
                         br.ReadUInt32(); // cputype
                         br.ReadUInt32(); // cpusubtype
@@ -573,8 +515,7 @@ var agentCoreDir = GetAgentCoreDir();
                 fs.Seek(0, SeekOrigin.Begin);
                 return ReadInstallNameFromMachOSlice(br);
             }
-            catch
-            {
+            catch {
                 return null;
             }
         }
@@ -620,15 +561,13 @@ var agentCoreDir = GetAgentCoreDir();
             br.ReadUInt32(); // flags
             if (is64) br.ReadUInt32(); // reserved
 
-            for (int i = 0; i < ncmds; i++)
-            {
+            for (int i = 0; i < ncmds; i++) {
                 long cmdStart = br.BaseStream.Position;
                 uint cmd = swap ? ReadUInt32BigEndian(br) : br.ReadUInt32();
                 uint cmdSize = swap ? ReadUInt32BigEndian(br) : br.ReadUInt32();
                 if (cmdSize < 8) return null;
 
-                if (cmd == LC_ID_DYLIB)
-                {
+                if (cmd == LC_ID_DYLIB) {
                     // dylib_command:
                     //   uint32 cmd; uint32 cmdsize;
                     //   struct dylib { union lc_str name; uint32 timestamp; uint32 current_version; uint32 compatibility_version; }
@@ -666,18 +605,14 @@ var agentCoreDir = GetAgentCoreDir();
                 return;
 
             // Register resolver for already-loaded Microsoft.ML.OnnxRuntime assembly
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) {
                 var name = asm.GetName().Name;
-                if (name != null && name.Equals("Microsoft.ML.OnnxRuntime", StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
+                if (name != null && name.Equals("Microsoft.ML.OnnxRuntime", StringComparison.OrdinalIgnoreCase)) {
+                    try {
                         NativeLibrary.SetDllImportResolver(asm, OnnxRuntimeDllImportResolver);
                         Log("info", $"[NativeLibraryLoader] Registered OnnxRuntime DllImportResolver for {name}");
                     }
-                    catch (InvalidOperationException)
-                    {
+                    catch (InvalidOperationException) {
                         Log("info", $"[NativeLibraryLoader] DllImportResolver already set for {name}");
                     }
                 }
@@ -690,15 +625,12 @@ var agentCoreDir = GetAgentCoreDir();
         private static void OnOnnxRuntimeAssemblyLoad(object? sender, AssemblyLoadEventArgs args)
         {
             var name = args.LoadedAssembly.GetName().Name;
-            if (name != null && name.Equals("Microsoft.ML.OnnxRuntime", StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
+            if (name != null && name.Equals("Microsoft.ML.OnnxRuntime", StringComparison.OrdinalIgnoreCase)) {
+                try {
                     NativeLibrary.SetDllImportResolver(args.LoadedAssembly, OnnxRuntimeDllImportResolver);
                     Log("info", $"[NativeLibraryLoader] Registered OnnxRuntime DllImportResolver for late-loaded {name}");
                 }
-                catch (InvalidOperationException)
-                {
+                catch (InvalidOperationException) {
                     // Already set
                 }
             }
@@ -710,8 +642,7 @@ var agentCoreDir = GetAgentCoreDir();
             // Return the cached handle directly; this avoids dyld's @rpath resolution
             // chasing a versioned filename that doesn't exist on disk.
             if (_onnxRuntimeHandle != IntPtr.Zero &&
-                string.Equals(libraryName, "onnxruntime", StringComparison.Ordinal))
-            {
+                string.Equals(libraryName, "onnxruntime", StringComparison.Ordinal)) {
                 return _onnxRuntimeHandle;
             }
             return IntPtr.Zero;
@@ -719,11 +650,9 @@ var agentCoreDir = GetAgentCoreDir();
 
         private static void PreloadTreeSitterDlls()
         {
-            try
-            {
-var agentCoreDir = GetAgentCoreDir();
-                if (string.IsNullOrEmpty(agentCoreDir))
-                {
+            try {
+                var agentCoreDir = GetAgentCoreDir();
+                if (string.IsNullOrEmpty(agentCoreDir)) {
                     Log("error", "[NativeLibraryLoader] Failed to get AgentCore directory for preload");
                     return;
                 }
@@ -731,8 +660,7 @@ var agentCoreDir = GetAgentCoreDir();
                 string rid = GetRuntimeIdentifier();
                 var nativeDir = Path.Combine(agentCoreDir, "runtimes", rid, "native");
 
-                if (!Directory.Exists(nativeDir))
-                {
+                if (!Directory.Exists(nativeDir)) {
                     Log("warning", $"[NativeLibraryLoader] Native directory not found for preload: {nativeDir}");
                     return;
                 }
@@ -740,18 +668,15 @@ var agentCoreDir = GetAgentCoreDir();
                 // Determine the glob pattern and core library name based on platform
                 string globPattern;
                 string coreLibName;
-                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                     globPattern = "tree-sitter*.dll";
                     coreLibName = "tree-sitter.dll";
                 }
-                else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-                {
+                else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
                     globPattern = "libtree-sitter*.dylib";
                     coreLibName = "libtree-sitter.dylib";
                 }
-                else
-                {
+                else {
                     globPattern = "libtree-sitter*.so";
                     coreLibName = "libtree-sitter.so";
                 }
@@ -763,74 +688,60 @@ var agentCoreDir = GetAgentCoreDir();
                     .ThenBy(n => n)
                     .ToArray()!;
 
-                foreach (var libName in libsToPreload)
-                {
+                foreach (var libName in libsToPreload) {
                     var libPath = Path.Combine(nativeDir, libName);
-                    if (!File.Exists(libPath))
-                    {
+                    if (!File.Exists(libPath)) {
                         Log("warning", $"[NativeLibraryLoader] Native library not found for preload: {libPath}");
                         continue;
                     }
 
-                    try
-                    {
-                        if (NativeLibrary.TryLoad(libPath, out IntPtr handle))
-                        {
+                    try {
+                        if (NativeLibrary.TryLoad(libPath, out IntPtr handle)) {
                             Log("info", $"[NativeLibraryLoader] Successfully preloaded: {libName} from {libPath}");
 
                             // Cache tree-sitter core library handle
-                            if (libName == coreLibName)
-                            {
+                            if (libName == coreLibName) {
                                 _treeSitterHandle = handle;
                             }
                         }
-                        else
-                        {
+                        else {
                             Log("warning", $"[NativeLibraryLoader] Failed to preload: {libName}");
                         }
                     }
-                    catch (Exception ex)
-                    {
+                    catch (Exception ex) {
                         Log("error", $"[NativeLibraryLoader] Exception preloading {libName}: {ex.Message}");
                     }
                 }
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Error in PreloadTreeSitterDlls: {ex.Message}");
             }
         }
 
         private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args)
         {
-            try
-            {
+            try {
                 var assemblyName = args.LoadedAssembly.GetName().Name;
-                if (assemblyName != null && (assemblyName.StartsWith("TreeSitter", StringComparison.OrdinalIgnoreCase)))
-                {
+                if (assemblyName != null && (assemblyName.StartsWith("TreeSitter", StringComparison.OrdinalIgnoreCase))) {
                     Log("info", $"[NativeLibraryLoader] TreeSitter assembly loaded: {assemblyName}, setting up DllImportResolver");
                     SetupDllImportResolver(assemblyName);
                 }
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Error in OnAssemblyLoad: {ex.Message}");
             }
         }
 
         private static void AddNativeDllSearchPath()
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                 Log("info", "[NativeLibraryLoader] Not on Windows, skipping DLL search path setup (preload handles this)");
                 return;
             }
 
-            try
-            {
-var agentCoreDir = GetAgentCoreDir();
-                if (string.IsNullOrEmpty(agentCoreDir))
-                {
+            try {
+                var agentCoreDir = GetAgentCoreDir();
+                if (string.IsNullOrEmpty(agentCoreDir)) {
                     Log("error", "[NativeLibraryLoader] Failed to get AgentCore directory");
                     return;
                 }
@@ -838,63 +749,51 @@ var agentCoreDir = GetAgentCoreDir();
                 string rid = GetRuntimeIdentifier();
                 var nativeDir = Path.Combine(agentCoreDir, "runtimes", rid, "native");
 
-                if (!Directory.Exists(nativeDir))
-                {
+                if (!Directory.Exists(nativeDir)) {
                     Log("warning", $"[NativeLibraryLoader] Native directory not found: {nativeDir}");
                     return;
                 }
 
                 // Method 1: Use AddDllDirectory (preferred for Windows 8+)
-                try
-                {
+                try {
                     IntPtr cookie = AddDllDirectory(nativeDir);
-                    if (cookie != IntPtr.Zero)
-                    {
+                    if (cookie != IntPtr.Zero) {
                         Log("info", $"[NativeLibraryLoader] Added DLL directory via AddDllDirectory: {nativeDir}");
                         return;
                     }
                 }
-                catch (Exception ex)
-                {
+                catch (Exception ex) {
                     Log("warning", $"[NativeLibraryLoader] AddDllDirectory failed: {ex.Message}");
                 }
 
                 // Method 2: Fallback to SetDllDirectory (older Windows versions)
-                try
-                {
-                    if (SetDllDirectory(nativeDir))
-                    {
+                try {
+                    if (SetDllDirectory(nativeDir)) {
                         Log("info", $"[NativeLibraryLoader] Set DLL directory via SetDllDirectory: {nativeDir}");
                         return;
                     }
                 }
-                catch (Exception ex)
-                {
+                catch (Exception ex) {
                     Log("warning", $"[NativeLibraryLoader] SetDllDirectory failed: {ex.Message}");
                 }
 
                 // Method 3: Manually preload tree-sitter.dll
-                try
-                {
+                try {
                     var treeSitterPath = Path.Combine(nativeDir, "tree-sitter.dll");
-                    if (File.Exists(treeSitterPath))
-                    {
-                        if (NativeLibrary.TryLoad(treeSitterPath, out IntPtr handle))
-                        {
+                    if (File.Exists(treeSitterPath)) {
+                        if (NativeLibrary.TryLoad(treeSitterPath, out IntPtr handle)) {
                             Log("info", $"[NativeLibraryLoader] Preloaded tree-sitter.dll from: {treeSitterPath}");
                             return;
                         }
                     }
                 }
-                catch (Exception ex)
-                {
+                catch (Exception ex) {
                     Log("warning", $"[NativeLibraryLoader] Preload tree-sitter.dll failed: {ex.Message}");
                 }
 
                 Log("warning", "[NativeLibraryLoader] Warning: All DLL search path methods failed");
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Error in AddNativeDllSearchPath: {ex.Message}");
             }
         }
@@ -903,13 +802,10 @@ var agentCoreDir = GetAgentCoreDir();
 
         private static void SetupDllImportResolver(string assemblyName)
         {
-            lock (_lock)
-            {
-                try
-                {
+            lock (_lock) {
+                try {
                     // Check if already configured
-                    if (_configuredAssemblies.Contains(assemblyName))
-                    {
+                    if (_configuredAssemblies.Contains(assemblyName)) {
                         Log("info", $"[NativeLibraryLoader] Assembly '{assemblyName}' already configured, skipping");
                         return;
                     }
@@ -918,8 +814,7 @@ var agentCoreDir = GetAgentCoreDir();
                     var assembly = AppDomain.CurrentDomain.GetAssemblies()
                         .FirstOrDefault(a => a.GetName().Name == assemblyName);
 
-                    if (assembly == null)
-                    {
+                    if (assembly == null) {
                         Log("info", $"[NativeLibraryLoader] Assembly '{assemblyName}' not yet loaded, will configure when loaded");
                         return;
                     }
@@ -929,8 +824,7 @@ var agentCoreDir = GetAgentCoreDir();
                     _configuredAssemblies.Add(assemblyName);
                     Log("info", $"[NativeLibraryLoader] DLL import resolver set for '{assemblyName}'");
                 }
-                catch (Exception ex)
-                {
+                catch (Exception ex) {
                     Log("error", $"[NativeLibraryLoader] Failed to setup resolver for '{assemblyName}': {ex.Message}");
                 }
             }
@@ -943,14 +837,12 @@ var agentCoreDir = GetAgentCoreDir();
             // Log ALL DLL resolution attempts for debugging
             Log("debug", $"[NativeLibraryLoader] DllImportResolver called: libraryName='{libraryName}', assembly='{assembly.GetName().Name}'");
 
-            try
-            {
+            try {
                 Log("info", $"[NativeLibraryLoader] Resolving '{libraryName}' for assembly '{assembly.GetName().Name}'");
 
                 // Get the directory where AgentCore.dll is located
                 var agentCoreDir = GetAgentCoreDir();
-                if (string.IsNullOrEmpty(agentCoreDir))
-                {
+                if (string.IsNullOrEmpty(agentCoreDir)) {
                     Log("error", "[NativeLibraryLoader] Failed to get AgentCore directory");
                     return IntPtr.Zero;
                 }
@@ -963,19 +855,15 @@ var agentCoreDir = GetAgentCoreDir();
 
                 // CRITICAL: If loading a tree-sitter language-specific library,
                 // ensure the core tree-sitter library is loaded first as a dependency
-                if (libraryName.StartsWith("tree-sitter-", StringComparison.OrdinalIgnoreCase) && _treeSitterHandle == IntPtr.Zero)
-                {
+                if (libraryName.StartsWith("tree-sitter-", StringComparison.OrdinalIgnoreCase) && _treeSitterHandle == IntPtr.Zero) {
                     var coreLibName = GetNativeLibraryFileName("tree-sitter");
                     var treeSitterPath = Path.Combine(nativeDir, coreLibName);
-                    if (File.Exists(treeSitterPath))
-                    {
+                    if (File.Exists(treeSitterPath)) {
                         Log("info", $"[NativeLibraryLoader] Preloading {coreLibName} dependency from: {treeSitterPath}");
-                        if (NativeLibrary.TryLoad(treeSitterPath, out _treeSitterHandle))
-                        {
+                        if (NativeLibrary.TryLoad(treeSitterPath, out _treeSitterHandle)) {
                             Log("info", $"[NativeLibraryLoader] Successfully preloaded {coreLibName}");
                         }
-                        else
-                        {
+                        else {
                             Log("warning", $"[NativeLibraryLoader] WARNING: Failed to preload {coreLibName}");
                         }
                     }
@@ -985,8 +873,7 @@ var agentCoreDir = GetAgentCoreDir();
                 // Path format: runtimes/{rid}/native/{platform-specific-name}
                 var nativeDllPath = Path.Combine(nativeDir, GetNativeLibraryFileName(libraryName));
 
-                if (!File.Exists(nativeDllPath))
-                {
+                if (!File.Exists(nativeDllPath)) {
                     Log("warning", $"[NativeLibraryLoader] Native DLL not found at: {nativeDllPath}");
                     return IntPtr.Zero;
                 }
@@ -994,60 +881,50 @@ var agentCoreDir = GetAgentCoreDir();
                 Log("info", $"[NativeLibraryLoader] Loading native DLL from: {nativeDllPath}");
 
                 // Load the native library
-                if (NativeLibrary.TryLoad(nativeDllPath, out IntPtr handle))
-                {
+                if (NativeLibrary.TryLoad(nativeDllPath, out IntPtr handle)) {
                     Log("info", $"[NativeLibraryLoader] Successfully loaded '{libraryName}' from {nativeDllPath}");
 
                     // Cache tree-sitter core library handle
-                    if (libraryName == "tree-sitter")
-                    {
+                    if (libraryName == "tree-sitter") {
                         _treeSitterHandle = handle;
                     }
 
                     return handle;
                 }
-                else
-                {
+                else {
                     Log("error", $"[NativeLibraryLoader] Failed to load '{libraryName}' from {nativeDllPath}");
                     return IntPtr.Zero;
                 }
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Exception in DllImportResolver: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
 
-        private static string GetRuntimeIdentifier()
+        internal static string GetRuntimeIdentifier()
         {
             // Determine the runtime identifier based on OS and architecture
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                 var arch = RuntimeInformation.ProcessArchitecture;
-                return arch switch
-                {
+                return arch switch {
                     Architecture.X64 => "win-x64",
                     Architecture.X86 => "win-x86",
                     Architecture.Arm64 => "win-arm64",
                     _ => "win-x64" // Default to x64
                 };
             }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-            {
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
                 var arch = RuntimeInformation.ProcessArchitecture;
-                return arch switch
-                {
+                return arch switch {
                     Architecture.X64 => "linux-x64",
                     Architecture.Arm64 => "linux-arm64",
                     _ => "linux-x64"
                 };
             }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
                 var arch = RuntimeInformation.ProcessArchitecture;
-                return arch switch
-                {
+                return arch switch {
                     Architecture.X64 => "osx-x64",
                     Architecture.Arm64 => "osx-arm64",
                     _ => "osx-x64"
@@ -1062,8 +939,7 @@ var agentCoreDir = GetAgentCoreDir();
         /// </summary>
         public static bool CheckNativeLibraries()
         {
-            try
-            {
+            try {
                 var agentCoreDir = GetAgentCoreDir();
                 if (string.IsNullOrEmpty(agentCoreDir))
                     return false;
@@ -1071,16 +947,14 @@ var agentCoreDir = GetAgentCoreDir();
                 string rid = GetRuntimeIdentifier();
                 var runtimesDir = Path.Combine(agentCoreDir, "runtimes", rid, "native");
 
-                if (!Directory.Exists(runtimesDir))
-                {
+                if (!Directory.Exists(runtimesDir)) {
                     Log("warning", $"[NativeLibraryLoader] Runtimes directory not found: {runtimesDir}");
                     return false;
                 }
 
                 // Check for tree-sitter core library (required)
                 var coreLib = Path.Combine(runtimesDir, GetNativeLibraryFileName("tree-sitter"));
-                if (!File.Exists(coreLib))
-                {
+                if (!File.Exists(coreLib)) {
                     Log("warning", $"[NativeLibraryLoader] Required native library not found: {coreLib}");
                     return false;
                 }
@@ -1088,8 +962,7 @@ var agentCoreDir = GetAgentCoreDir();
                 Log("info", $"[NativeLibraryLoader] All required native libraries found in: {runtimesDir}");
                 return true;
             }
-            catch (Exception ex)
-            {
+            catch (Exception ex) {
                 Log("error", $"[NativeLibraryLoader] Error checking native libraries: {ex.Message}");
                 return false;
             }

@@ -104,6 +104,7 @@ class MetaDSLMonitor {
 
     // Create user input monitor
     this.userInputMonitor = new UserInputMonitor(pageAdapter);
+    pageAdapter.monitor = this;
 
     // Scan complete flag - set by onPageStable after scanForNewCodeBlocks
     this.scanComplete = false;

@@ -46,6 +46,9 @@
     <!-- Playwright for browser automation (headed persistent context for Google/Cloudflare-protected sites) -->
     <PackageReference Include="Microsoft.Playwright" Version="1.47.0" />
 
+    <!-- SharpHook for cross-platform mouse/keyboard simulation (desktop_* APIs) -->
+    <PackageReference Include="SharpHook" Version="8.0.3" />
+
     <!-- ONNX Runtime for embedding inference -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
 
@@ -70,11 +73,23 @@
 
   <ItemGroup>
     <!-- Exclude test files that have compilation errors -->
+    <Compile Remove="LocalAgent\**" />
+    <Compile Remove="MeetingRoom\**" />
+    <Compile Remove="nodejs\**" />
     <Compile Remove="Test\*.cs" />
+    <Compile Remove="webagent\**" />
     <Compile Remove="Tests\TreeSitterApiTest.cs" />
     <Compile Remove="Tests\JavaScriptParserQuickTest.cs" />
     <!-- Exclude standalone test project to avoid AssemblyInfo conflicts -->
     <Compile Remove="Tests\TreeSitterPythonTest\**" />
+    <EmbeddedResource Remove="LocalAgent\**" />
+    <EmbeddedResource Remove="MeetingRoom\**" />
+    <EmbeddedResource Remove="nodejs\**" />
+    <EmbeddedResource Remove="webagent\**" />
+    <None Remove="LocalAgent\**" />
+    <None Remove="MeetingRoom\**" />
+    <None Remove="nodejs\**" />
+    <None Remove="webagent\**" />
   </ItemGroup>
 
   <ItemGroup>
@@ -128,7 +143,7 @@
   <Target Name="PostBuild" AfterTargets="PostBuildEvent">
     <!-- Windows-only deployment copy step: BatchCommand.exe is a Windows apphost.
          On macOS/Linux the managed output is deployed manually. -->
-    <Exec Condition="'$(OS)' == 'Windows_NT'" Command="$(ProjectDir)..\bin\Debug\net9.0\BatchCommand.exe $(ProjectDir)copy.dsl bat" />
+    <Exec Condition="'$(OS)' == 'Windows_NT' And '$(SkipDeploy)' != 'true'" Command="$(ProjectDir)..\bin\Debug\net9.0\BatchCommand.exe $(ProjectDir)copy.dsl bat" />
   </Target>
 
 </Project>

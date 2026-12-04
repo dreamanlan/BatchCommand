@@ -1923,11 +1923,21 @@ class AgentPanel {
       buf.set(new Uint8Array(ciphertext), salt.length + iv.length);
       const blob = new Blob([buf], { type: 'application/octet-stream' });
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      const downloadUrl = URL.createObjectURL(blob);
+      a.href = downloadUrl;
       a.download = 'inject_config_backup.enc';
-      a.click();
-      URL.revokeObjectURL(a.href);
-      console.log('[Export] Completed successfully.');
+      a.hidden = true;
+      try {
+        document.body.appendChild(a);
+        a.click();
+      } finally {
+        // Allow time for the browser to consume the download URL.
+        setTimeout(() => {
+          a.remove();
+          URL.revokeObjectURL(downloadUrl);
+        }, 60000);
+      }
+      console.log('[Export] Download requested; file saving is not confirmed.');
     } catch (e) {
       console.error('[Export] Failed: ' + e.message);
       alert('Export failed: ' + e.message);

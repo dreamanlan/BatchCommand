@@ -53,7 +53,7 @@ namespace AgentCore.Core
         /// based auto-detection may fail; probing common candidates fixes it.
         /// Respects user-provided value if it already resolves correctly.
         /// </summary>
-        private static void EnsureDriverPath()
+        internal static void EnsureDriverPath()
         {
             var existing = Environment.GetEnvironmentVariable("PLAYWRIGHT_DRIVER_SEARCH_PATH");
             if (!string.IsNullOrEmpty(existing)

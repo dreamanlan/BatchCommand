@@ -1,6 +1,15 @@
 {
   "sites": [
     {
+      "page_url_pattern": "^http://localhost:8080/agent\\.html(?:[/?#].*)?$",
+      "transport": "local-agent",
+      "command": "send_message",
+      "message_template": {
+        "text": "{{text}}",
+        "images": "{{images}}"
+      }
+    },
+    {
       "page_url_pattern": "^https://evaluation\\.woa\\.com/chat(?:[/?#].*)?$",
       "transport": "cdp",
       "cdp_endpoint": "http://127.0.0.1:9228",

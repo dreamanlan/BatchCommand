@@ -644,7 +644,14 @@ script(on_before_command_line_processing)params($processType, $cmdLine)
         // there is no output enumeration to spam either. Both switches
         // propagate to child processes automatically.
         $cmdLine.AppendSwitchWithValue("fake-vsync-rate", "60");
-        $cmdLine.AppendSwitchWithValue("enable-features", "UseCompositorClockVSyncInterval");
+        $enable_features = $cmdLine.GetSwitchValue("enable-features");
+        if ($enable_features == "") {
+            $cmdLine.AppendSwitchWithValue("enable-features", "UseCompositorClockVSyncInterval");
+        } else {
+            if (!string_contains_any("," + $enable_features + ",", ",UseCompositorClockVSyncInterval,", ",UseCompositorClockVSyncInterval<", ",UseCompositorClockVSyncInterval:")) {
+                $cmdLine.AppendSwitchWithValue("enable-features", $enable_features + ",UseCompositorClockVSyncInterval");
+            };
+        };
         // Tab discard guard: at night the system hits memory pressure and the
         // urgent page discarding policy (feature UrgentPageDiscarding, enabled
         // by default) unloads the only background tab candidate - MeetingRoom -
@@ -653,7 +660,14 @@ script(on_before_command_line_processing)params($processType, $cmdLine)
         // the page. We run our own per-renderer memory guard, so Chromium's
         // urgent tab reclamation is redundant here. Memory Saver proactive
         // discards stay unaffected (pref-gated, default off).
-        $cmdLine.AppendSwitchWithValue("disable-features", "UrgentPageDiscarding");
+        $disable_features = $cmdLine.GetSwitchValue("disable-features");
+        if ($disable_features == "") {
+            $cmdLine.AppendSwitchWithValue("disable-features", "UrgentPageDiscarding");
+        } else {
+            if (!string_contains_any("," + $disable_features + ",", ",UrgentPageDiscarding,", ",UrgentPageDiscarding<", ",UrgentPageDiscarding:")) {
+                $cmdLine.AppendSwitchWithValue("disable-features", $disable_features + ",UrgentPageDiscarding");
+            };
+        };
     };
 
     // Add command line switches here

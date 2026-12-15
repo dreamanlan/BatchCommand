@@ -60,10 +60,12 @@ namespace AgentCore.Core
         {
             _mutableSystemPrompts[tag] = prompt;
         }
-        /// <summary>Combine the stable system prompt (when included) with the mutable one appended after it.</summary>
+        /// <summary>Server session mode: only the periodic round sends the merged stable+mutable
+        /// system prompt; other rounds send no system message so the cached prefix stays intact.</summary>
         private string BuildSystemPrompt(string tag, bool includeStable)
         {
-            string stable = includeStable && _systemPrompts.TryGetValue(tag, out var sp) && !string.IsNullOrEmpty(sp) ? sp : "";
+            if (!includeStable) return "";
+            string stable = _systemPrompts.TryGetValue(tag, out var sp) && !string.IsNullOrEmpty(sp) ? sp : "";
             string mutable = _mutableSystemPrompts.TryGetValue(tag, out var mp) && !string.IsNullOrEmpty(mp) ? mp : "";
             if (string.IsNullOrEmpty(stable)) return mutable;
             if (string.IsNullOrEmpty(mutable)) return stable;

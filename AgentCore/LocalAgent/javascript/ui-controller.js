@@ -1051,15 +1051,7 @@ class UIController {
             let fullReasoning = '';
             const contextRounds = this.messageHandler.getContextConfig().contextRounds;
             const imageUrls = strict ? strictImages : this.getImageUrls();
-            await this.apiClient.sendMessage(messages, (chunk, accumulated, kind) => {
-                if (kind === 'reasoning') {
-                    fullReasoning = accumulated;
-                    this.updateAssistantReasoning(assistantMessageId, accumulated);
-                } else {
-                    fullResponse = accumulated;
-                    this.updateAssistantMessage(assistantMessageId, accumulated);
-                }
-            }, contextRounds, imageUrls, strict ? {
+            const sendOptions = strict ? {
                 strictImages: true,
                 submissionState: submissionState,
                 onSubmitting: () => this.showLoading(),
@@ -1068,7 +1060,20 @@ class UIController {
                         !this.getEditableText(this.elements.editableContent).trim() &&
                         this.getImageUrls().length === 0;
                 }
-            } : undefined);
+            } : {};
+            if (config.apiType === 'knot') {
+                sendOptions.backgroundKnowledge = this.messageHandler.getBackgroundKnowledge();
+                sendOptions.mutableSystemPrompt = this.messageHandler.getMutablePrompt();
+            }
+            await this.apiClient.sendMessage(messages, (chunk, accumulated, kind) => {
+                if (kind === 'reasoning') {
+                    fullReasoning = accumulated;
+                    this.updateAssistantReasoning(assistantMessageId, accumulated);
+                } else {
+                    fullResponse = accumulated;
+                    this.updateAssistantMessage(assistantMessageId, accumulated);
+                }
+            }, contextRounds, imageUrls, Object.keys(sendOptions).length > 0 ? sendOptions : undefined);
 
             // Make sure the reasoning block ends up collapsed even if no
             // answer text arrived (rare edge case).
@@ -1256,14 +1261,18 @@ class UIController {
 
         const k = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n || 0));
         const num = (n) => (n || 0).toLocaleString();
-        const hitPct = info.promptTokens > 0 ? Math.round((info.cachedTokens || 0) * 100 / info.promptTokens) : 0;
+        const cachedKnown = info.cachedTokens !== null && info.cachedTokens !== undefined;
+        const cacheWriteKnown = info.cacheWriteTokens !== null && info.cacheWriteTokens !== undefined;
+        const hitPct = cachedKnown && info.promptTokens > 0
+            ? Math.round(info.cachedTokens * 100 / info.promptTokens)
+            : null;
 
         const parts = [];
         if (info.conversationMode) {
             parts.push(info.continueSession ? `S#${info.sessionRound}` : `S#1 new`);
         }
         parts.push(`in ${k(info.promptTokens)}`);
-        parts.push(`hit ${hitPct}%`);
+        parts.push(cachedKnown ? `hit ${hitPct}%` : 'hit n/a');
         if (info.runError) parts.push('ERR');
 
         const lines = [];
@@ -1275,8 +1284,8 @@ class UIController {
             lines.push('Session: off (full context each round)');
         }
         lines.push(`Prompt tokens: ${num(info.promptTokens)}`);
-        lines.push(`Cache read: ${num(info.cachedTokens)} (${hitPct}%)`);
-        lines.push(`Cache write: ${num(info.cacheWriteTokens)}`);
+        lines.push(`Cache read: ${cachedKnown ? num(info.cachedTokens) + ' (' + hitPct + '%)' : 'n/a'}`);
+        lines.push(`Cache write: ${cacheWriteKnown ? num(info.cacheWriteTokens) : 'n/a'}`);
         if (info.steps > 1) {
             lines.push(`LLM steps: ${info.steps} (total prompt ${num(info.totalPromptTokens)}, read ${num(info.totalCachedTokens)}, write ${num(info.totalCacheWriteTokens)})`);
         }

@@ -109,9 +109,8 @@ const mainLogger = window.logger ? window.logger.createLogger('Main') : null;
             },
 
             // System prompt management methods
-            setDialogPrompt: function (prompt) {
-                messageHandler.setDialogPrompt(prompt);
-                apiClient.knotRoundCount = 0; // Reset so next message injects system context
+            setDialogPrompt: function (prompt, backgroundKnowledge, mutablePrompt) {
+                messageHandler.setDialogPrompt(prompt, backgroundKnowledge, mutablePrompt);
                 if (mainLogger) mainLogger.info('Set dialog prompt via window API');
             },
 
@@ -145,9 +144,8 @@ const mainLogger = window.logger ? window.logger.createLogger('Main') : null;
             }));
 
         // Also expose setDialogPrompt directly on window for inject.js compatibility
-        window.setDialogPrompt = function (prompt) {
-            messageHandler.setDialogPrompt(prompt);
-            apiClient.knotRoundCount = 0; // Reset so next message injects system context
+        window.setDialogPrompt = function (prompt, backgroundKnowledge, mutablePrompt) {
+            messageHandler.setDialogPrompt(prompt, backgroundKnowledge, mutablePrompt);
             if (mainLogger) mainLogger.info('Set dialog prompt via window.setDialogPrompt');
         };
 

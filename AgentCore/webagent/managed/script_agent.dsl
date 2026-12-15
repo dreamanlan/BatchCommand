@@ -849,14 +849,20 @@ script(update_system_prompt)params($pageType,$isFirst)
     native_log("[agent] page_type={0} is_first={1} llm_category={2}", $pageType, $isFirst, $llmCategory);
     
     //now we use dynamic system prompts
+    $backgroundKnowledge = "";
+    $mutablePrompt = "";
     if ($pageType == "local-agent") {
-        $prompt = $emphasize + "\n\n" + $soul + "\n\n" + $projectMemory + "\n\n" + $plan + "\n\n" + $context;
+        // Stable prefix -> chat_extra.background_knowledge so the Knot prompt
+        // cache prefix stays intact; mutable part travels with each message.
+        $backgroundKnowledge = $emphasize + "\n\n" + $soul + "\n\n" + $projectMemory;
+        $mutablePrompt = $plan + "\n\n" + $context;
         if ($isFirst) {
-            $prompt = $prompt + "\n\n" + $history;
+            $mutablePrompt = $mutablePrompt + "\n\n" + $history;
         };
         if ($llmCategory == "ollama" || $llmCategory == "local_openai") {
-            $prompt = $foundationPrompt + "\n\n" + $toplevelRules + "\n\n" + $prompt;
+            $backgroundKnowledge = $foundationPrompt + "\n\n" + $toplevelRules + "\n\n" + $backgroundKnowledge;
         };
+        $prompt = $backgroundKnowledge + "\n\n" + $mutablePrompt;
     } else {
         $prompt = $foundationPrompt + "\n\n" + $toplevelRules + "\n\n" + $emphasize + "\n\n" + $soul + "\n\n" + $projectMemory + "\n\n" + $plan + "\n\n" + $context + "\n\n" + $history;
     };
@@ -872,7 +878,7 @@ script(update_system_prompt)params($pageType,$isFirst)
         agent_set_history(@AgentId, $history);
     };
 
-    send_command_to_inject("update_system_prompt", to_json({prompt: $prompt}));
+    send_command_to_inject("update_system_prompt", to_json({prompt: $prompt, background_knowledge: $backgroundKnowledge, mutable_prompt: $mutablePrompt}));
     native_log("[agent] system prompt: {0}", get_string_in_length($prompt,500));
 
     if (@EnableLlmPM) {

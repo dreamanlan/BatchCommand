@@ -10,6 +10,11 @@ class MessageHandler {
     constructor() {
         this.messages = [];
         this.dialogPrompt = ''; // Dialog prompt that will be sent as first message
+        // Split form of dialogPrompt for Knot: backgroundKnowledge is the stable
+        // prefix (emphasize/soul/projectMemory), mutablePrompt holds the parts
+        // that change between rounds (plan/context/history).
+        this.backgroundKnowledge = '';
+        this.mutablePrompt = '';
         this.keepMetaDslLines = false; // Controlled by inject panel "Keep DSL" toggle
         this.config = {
             contextRounds: 6, // Number of conversation rounds to include in auto context
@@ -91,11 +96,16 @@ class MessageHandler {
         // Build context array starting with system prompt if available
         const contextMessages = [];
 
-        // Add dialog prompt as first message if set
-        if (this.dialogPrompt) {
+        // Add dialog prompt as first message if set. When the prompt arrives
+        // split for Knot, the stable background knowledge is sent separately
+        // (chat_extra.background_knowledge) so only the mutable part is here.
+        const systemPrompt = (apiType === 'knot' && this.backgroundKnowledge)
+            ? this.mutablePrompt
+            : this.dialogPrompt;
+        if (systemPrompt) {
             contextMessages.push({
                 role: 'system',
-                content: this.dialogPrompt
+                content: systemPrompt
             });
         }
 
@@ -228,17 +238,38 @@ class MessageHandler {
         return { ...this.config };
     }
 
-    setDialogPrompt(prompt) {
+    setDialogPrompt(prompt, backgroundKnowledge, mutablePrompt) {
         this.dialogPrompt = prompt || '';
-        if (msgLogger) msgLogger.info('Set dialog prompt:', { length: this.dialogPrompt.length });
+        if (backgroundKnowledge !== undefined || mutablePrompt !== undefined) {
+            this.backgroundKnowledge = backgroundKnowledge || '';
+            this.mutablePrompt = mutablePrompt || '';
+        } else {
+            this.backgroundKnowledge = '';
+            this.mutablePrompt = '';
+        }
+        if (msgLogger) msgLogger.info('Set dialog prompt:', {
+            length: this.dialogPrompt.length,
+            backgroundLength: this.backgroundKnowledge.length,
+            mutableLength: this.mutablePrompt.length
+        });
     }
 
     getDialogPrompt() {
         return this.dialogPrompt;
     }
 
+    getBackgroundKnowledge() {
+        return this.backgroundKnowledge;
+    }
+
+    getMutablePrompt() {
+        return this.mutablePrompt;
+    }
+
     clearDialogPrompt() {
         this.dialogPrompt = '';
+        this.backgroundKnowledge = '';
+        this.mutablePrompt = '';
         if (msgLogger) msgLogger.info('Cleared dialog prompt');
     }
 

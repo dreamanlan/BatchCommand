@@ -1024,14 +1024,18 @@ class LLMPageAdapter extends PageAdapter {
     });
   }
 
-  setSystemPrompt(promptText) {
+  setSystemPrompt(promptText, backgroundKnowledge, mutablePrompt) {
     try {
       // Check if this is local-agent page
       if (this.pageType === 'local-agent') {
         // Call window.setDialogPrompt if available
         if (typeof window.setDialogPrompt === 'function') {
-          window.setDialogPrompt(promptText);
-          this.logger.debug('System prompt set via window.setDialogPrompt', { length: promptText.length });
+          window.setDialogPrompt(promptText, backgroundKnowledge, mutablePrompt);
+          this.logger.debug('System prompt set via window.setDialogPrompt', {
+            length: promptText.length,
+            backgroundLength: backgroundKnowledge ? backgroundKnowledge.length : 0,
+            mutableLength: mutablePrompt ? mutablePrompt.length : 0
+          });
           return true;
         } else {
           this.logger.warn('window.setDialogPrompt not available on local-agent page');

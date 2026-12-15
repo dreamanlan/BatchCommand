@@ -179,7 +179,8 @@ window.AgentAPI = {
   // Convenience methods
   sendToAgent: (cmd, params, callback) => bridge && bridge.sendCommand(cmd, params, callback),
   sendMessage: (text) => pageAdapter && pageAdapter.sendMessage(text),
-  setSystemPrompt: (text) => pageAdapter && pageAdapter.setSystemPrompt(text),
+  setSystemPrompt: (text, backgroundKnowledge, mutablePrompt) =>
+    pageAdapter && pageAdapter.setSystemPrompt(text, backgroundKnowledge, mutablePrompt),
   getLLMCategory: () => pageAdapter && pageAdapter.getLLMCategory(),
   getConversationMode: () => !!(pageAdapter && pageAdapter.getConversationMode()),
   getResponse: () => pageAdapter && pageAdapter.getLastScannedResponse(),
@@ -343,8 +344,12 @@ window.onAgentCommand = function (commandJson) {
     const component = cmd.component || (cmd.params && cmd.params.component);
 
     if (cmd.command === 'update_system_prompt') {
-      if (cmd.params && cmd.params.prompt) {
-        this.AgentAPI.setSystemPrompt(cmd.params.prompt);
+      if (cmd.params && (cmd.params.prompt || cmd.params.mutable_prompt || cmd.params.background_knowledge)) {
+        this.AgentAPI.setSystemPrompt(
+          cmd.params.prompt || '',
+          cmd.params.background_knowledge || '',
+          cmd.params.mutable_prompt || ''
+        );
       }
       return;
     }

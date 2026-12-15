@@ -24,6 +24,10 @@ namespace AgentCore.Core
         void SetOption(string key, string value);
         /// <summary>Set a system prompt for the given session tag.</summary>
         void SetSystemPrompt(string tag, string prompt);
+        /// <summary>Set a mutable system prompt for the given session tag.
+        /// Its content changes between rounds, so providers append it near the
+        /// current message instead of the cached stable prompt prefix.</summary>
+        void SetMutableSystemPrompt(string tag, string prompt);
         /// <summary>Send a message with attached image URLs and return the full reply string.
         /// Default implementation ignores images and falls back to ChatAsync.</summary>
         Task<string> ChatWithImagesAsync(string tag, string topic, string message, string[] imageUrls, CancellationToken cancellationToken)
@@ -383,6 +387,15 @@ namespace AgentCore.Core
             if (!_providers.TryGetValue(providerId, out var provider))
                 return ReportNotConfigured(providerId);
             provider.SetSystemPrompt(tag, prompt);
+            return true;
+        }
+
+        /// <summary>Sets a mutable system prompt for the given provider+tag session.</summary>
+        public bool SetMutableSystemPrompt(string providerId, string tag, string prompt)
+        {
+            if (!_providers.TryGetValue(providerId, out var provider))
+                return ReportNotConfigured(providerId);
+            provider.SetMutableSystemPrompt(tag, prompt);
             return true;
         }
 

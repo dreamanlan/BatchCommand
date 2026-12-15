@@ -31,8 +31,10 @@ namespace AgentCore.Core
         private bool _enableThinking = false;
         private string _reasoningEffort = ""; // empty = not set; values: low/medium/high/xhigh/max
         private int _maxContextTokens = 0; // 0 = do not send; AGUI chat_extra.max_context_tokens
-        // system prompts per tag
+        // system prompts per tag (stable prefix, sent as chat_extra.background_knowledge)
         private readonly ConcurrentDictionary<string, string> _systemPrompts = new();
+        // mutable system prompts per tag (change between rounds; prepended to current message)
+        private readonly ConcurrentDictionary<string, string> _mutableSystemPrompts = new();
         // send count per tag for periodic system prompt injection
         private readonly ConcurrentDictionary<string, int> _sendCounts = new();
         // conversation_id per tag, updated from response to inherit history (only used when _keepSession=true)
@@ -73,6 +75,11 @@ namespace AgentCore.Core
         {
             _systemPrompts[tag] = prompt;
             _sendCounts[tag] = 0;
+        }
+
+        public void SetMutableSystemPrompt(string tag, string prompt)
+        {
+            _mutableSystemPrompts[tag] = prompt;
         }
 
         public bool IsBusy(string tag) => _busySessions.TryGetValue(tag, out var b) && b;
@@ -119,9 +126,8 @@ namespace AgentCore.Core
                 lock (history) { history.Add(("user", message)); }
 
                 var sb = new StringBuilder();
-                // Always prepend system prompt
-                if (_systemPrompts.TryGetValue(tag, out var sp) && !string.IsNullOrEmpty(sp))
-                    sb.Append("[system]: ").Append(sp).Append('\n');
+                // System prompt travels in chat_extra.background_knowledge
+                // (stable prefix), so the message keeps only the history.
 
                 // Send only the last _contextRounds * 2 messages (aligned with OpenAI/Claude behavior)
                 // Note: the last user message (current round) is NOT cleaned so the model can see execution results
@@ -154,6 +160,9 @@ namespace AgentCore.Core
                         // Clean historical user messages that are execution results (keep current round intact)
                         if (role == "user" && i < lastIdx && content.StartsWith("\u3010Agent\u56de\u590d\u3011"))
                             content = "[Agent reply omitted]";
+                        if (i == lastIdx && role == "user" &&
+                            _mutableSystemPrompts.TryGetValue(tag, out var mutablePrompt) && !string.IsNullOrEmpty(mutablePrompt))
+                            sb.Append("[system]: ").Append(mutablePrompt).Append('\n');
                         sb.Append('[').Append(role).Append("]: ").Append(content).Append('\n');
                     }
                 }
@@ -161,18 +170,14 @@ namespace AgentCore.Core
             }
             else
             {
-                // server session mode: inject system prompt every _contextRounds sends
-                int count = _sendCounts.GetOrAdd(tag, _ => 0);
-                if (count % _contextRounds == 0 &&
-                    _systemPrompts.TryGetValue(tag, out var sysPrompt) && !string.IsNullOrEmpty(sysPrompt))
-                {
-                    finalMessage = sysPrompt + "\n" + message;
-                }
-                else
-                {
-                    finalMessage = message;
-                }
-                _sendCounts[tag] = count + 1;
+                // server session mode: the stable system prompt is carried by
+                // chat_extra.background_knowledge, the message stays untouched.
+                // The mutable system prompt changes between rounds, so it is
+                // prepended to the current message to keep the cached prefix intact.
+                finalMessage = (_mutableSystemPrompts.TryGetValue(tag, out var mutablePrompt) && !string.IsNullOrEmpty(mutablePrompt))
+                    ? "[system]: " + mutablePrompt + "\n" + message
+                    : message;
+                _sendCounts.AddOrUpdate(tag, 1, (_, count) => count + 1);
             }
 
             var input = new Dictionary<string, object>
@@ -328,6 +333,10 @@ namespace AgentCore.Core
                 ["attached_images"] = imageUrls,
                 ["extra_headers"] = extraHeaders
             };
+            // Stable system prompt: sent as background_knowledge so the prompt
+            // prefix stays cacheable across rounds.
+            if (_systemPrompts.TryGetValue(tag, out var sysPrompt) && !string.IsNullOrEmpty(sysPrompt))
+                chatExtra["background_knowledge"] = sysPrompt;
             // Only inject optional fields when explicitly enabled, so unsupported
             // models won't reject the request per AGUI protocol guidance.
             if (_enableThinking)

@@ -269,6 +269,31 @@ namespace AgentCore.ScriptApi
     }
 
     /// <summary>
+    /// llm_set_mutable_system_prompt(provider_id, tag, prompt)
+    /// Sets a mutable system prompt for the given provider+session.
+    /// Its content may change between rounds:
+    /// For knot: prepended to the current message as [system]: ... (server session
+    /// mode and local history mode); the stable part still travels in
+    /// chat_extra.background_knowledge.
+    /// For openai/claude/ollama: appended after the stable system prompt.
+    /// Returns true/false; errors go to the api error info.
+    /// </summary>
+    sealed class LlmSetMutableSystemPromptExp : SimpleExpressionBase
+    {
+        protected override BoxedValue OnCalc(DslCalculator calculator, IList<BoxedValue> operands)
+        {
+            if (operands.Count < 3) {
+                AgentCore.Core.MetaDslExecutor.AppendApiErrorInfoLine("llm_set_mutable_system_prompt requires (provider_id, tag, prompt)");
+                return BoxedValue.From(false);
+            }
+            string providerId = operands[0].AsString;
+            string tag = operands[1].AsString;
+            string prompt = operands[2].AsString;
+            return BoxedValue.From(Core.LlmClientService.Instance.SetMutableSystemPrompt(providerId, tag, prompt));
+        }
+    }
+
+    /// <summary>
     /// llm_chat_async(provider_id, tag, topic, message) - async version that waits for LLM reply.
     /// Returns the LLM reply string directly (no CEF callback).
     /// Must be used inside an async script context (startasync/tickasync).
@@ -451,8 +476,11 @@ namespace AgentCore.ScriptApi
                 "llm_get_providers_config() - return all configured providers config (excludes sensitive fields)",
                 new ExpressionFactoryHelper<LlmGetProvidersConfigExp>());
             BatchCommand.BatchScript.Register("llm_set_system_prompt",
-                "llm_set_system_prompt(provider_id, tag, prompt) - set system prompt for session (knot: injected every context_rounds sends)",
+                "llm_set_system_prompt(provider_id, tag, prompt) - set stable system prompt for session (knot: sent as chat_extra.background_knowledge; others: system message)",
                 new ExpressionFactoryHelper<LlmSetSystemPromptExp>());
+            BatchCommand.BatchScript.Register("llm_set_mutable_system_prompt",
+                "llm_set_mutable_system_prompt(provider_id, tag, prompt) - set mutable system prompt for session (knot: prepended to message as [system]: ...; others: appended after the stable system prompt)",
+                new ExpressionFactoryHelper<LlmSetMutableSystemPromptExp>());
             BatchCommand.BatchScript.Register("llm_chat_async",
                 "llm_chat_async(provider_id, tag, topic, message) - async chat, returns LLM reply directly (use inside startasync/tickasync)",
                 new ExpressionFactoryHelper<LlmChatAsyncExp>());

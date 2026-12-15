@@ -25,6 +25,7 @@ namespace AgentCore.Core
         private readonly ConcurrentDictionary<string, List<ChatMessage>> _sessions = new();
         private readonly ConcurrentDictionary<string, bool> _busySessions = new();
         private readonly ConcurrentDictionary<string, string> _systemPrompts = new();
+        private readonly ConcurrentDictionary<string, string> _mutableSystemPrompts = new();
         private readonly ConcurrentDictionary<string, int> _sendCounts = new();
         private const string c_defaultUrl = "https://api.anthropic.com/v1/messages";
         private const string c_apiVersion = "2023-06-01";
@@ -65,6 +66,21 @@ namespace AgentCore.Core
             _sendCounts[tag] = 0;
         }
 
+        public void SetMutableSystemPrompt(string tag, string prompt)
+        {
+            _mutableSystemPrompts[tag] = prompt;
+        }
+
+        /// <summary>Combine the stable system prompt (when included) with the mutable one appended after it.</summary>
+        private string BuildSystemPrompt(string tag, bool includeStable)
+        {
+            string stable = includeStable && _systemPrompts.TryGetValue(tag, out var sp) && !string.IsNullOrEmpty(sp) ? sp : "";
+            string mutable = _mutableSystemPrompts.TryGetValue(tag, out var mp) && !string.IsNullOrEmpty(mp) ? mp : "";
+            if (string.IsNullOrEmpty(stable)) return mutable;
+            if (string.IsNullOrEmpty(mutable)) return stable;
+            return stable + "\n\n" + mutable;
+        }
+
         public bool IsBusy(string tag) => _busySessions.TryGetValue(tag, out var b) && b;
 
         public void ClearHistory(string tag)
@@ -98,8 +114,8 @@ namespace AgentCore.Core
                     snapshot = new List<ChatMessage> { new ChatMessage("user", message) };
                     // inject system prompt every _contextRounds sends
                     int count = _sendCounts.GetOrAdd(tag, _ => 0);
-                    sysPrompt = (count % _contextRounds == 0 &&
-                        _systemPrompts.TryGetValue(tag, out var sp1) && !string.IsNullOrEmpty(sp1)) ? sp1 : null;
+                    string sys1 = BuildSystemPrompt(tag, count % _contextRounds == 0);
+                    sysPrompt = !string.IsNullOrEmpty(sys1) ? sys1 : null;
                     _sendCounts[tag] = count + 1;
                 }
                 else
@@ -123,7 +139,8 @@ namespace AgentCore.Core
                         if (startFrom > 0)
                             snapshot.RemoveRange(0, startFrom);
                     }
-                    sysPrompt = _systemPrompts.TryGetValue(tag, out var sp2) && !string.IsNullOrEmpty(sp2) ? sp2 : null;
+                    string sys2 = BuildSystemPrompt(tag, true);
+                    sysPrompt = !string.IsNullOrEmpty(sys2) ? sys2 : null;
                 }
             }
 

@@ -72,6 +72,19 @@ class APIClient {
     }
 
     /**
+     * Errors that must not tear down the Knot server session: a user abort
+     * or a transient network/HTTP failure leaves the cached prefix reusable
+     * on the next round.
+     */
+    isTransientKnotError(error) {
+        if (!error) return false;
+        if (error.name === 'AbortError' || error.message === 'Request cancelled') return true;
+        if (error instanceof TypeError) return true;
+        const status = error.knotHttpStatus || 0;
+        return status === 429 || (status >= 500 && status < 600);
+    }
+
+    /**
      * knot conversation mode: the server keeps the session (conversation_id),
      * only the first message of a session carries the system prompt and the
      * recent history; later rounds send just the new message so the prompt
@@ -81,10 +94,19 @@ class APIClient {
         return this.config.apiType === 'knot' && !!this.runtimeConfig.conversationMode;
     }
 
-    getConversationSettingsKey() {
+    getConversationSettingsKey(backgroundKnowledge) {
         const c = this.config;
-        return [c.apiEndpoint, c.agentId, c.model, c.enableThinking ? 1 : 0,
-            c.reasoningEffort || '', c.maxContextTokens || 0].join('|');
+        // Only fields that change the cached prompt prefix or session behaviour
+        // belong here: enableThinking/reasoningEffort only affect output tokens.
+        // background_knowledge is part of the stable prefix, so any change to
+        // it must reopen the session.
+        const bg = backgroundKnowledge || '';
+        let bgHash = 0;
+        for (let i = 0; i < bg.length; i++) {
+            bgHash = ((bgHash << 5) - bgHash + bg.charCodeAt(i)) | 0;
+        }
+        return [c.apiEndpoint, c.agentId, c.model, c.enableWebSearch ? 1 : 0,
+            c.maxContextTokens || 0, bg.length, bgHash].join('|');
     }
 
     /**
@@ -947,7 +969,11 @@ class APIClient {
         // prompt stays under the reset threshold; otherwise (re)open a session
         // whose first message carries the latest system prompt + history.
         const conversationMode = this.isConversationMode();
-        const settingsKey = this.getConversationSettingsKey();
+        const backgroundKnowledge = options && typeof options.backgroundKnowledge === 'string'
+            ? options.backgroundKnowledge : '';
+        const mutableSystemPrompt = options && typeof options.mutableSystemPrompt === 'string'
+            ? options.mutableSystemPrompt : '';
+        const settingsKey = this.getConversationSettingsKey(backgroundKnowledge);
         const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
         let continueSession = false;
         let reopenReason = '';
@@ -982,7 +1008,12 @@ class APIClient {
         let messageContent = '';
 
         if (continueSession) {
-            messageContent = lastMsg.content || '';
+            // The mutable system prompt changes between rounds; send it as part
+            // of the new message so the cached prefix stays intact.
+            messageContent = mutableSystemPrompt
+                ? '[system]: ' + mutableSystemPrompt + '\n'
+                : '';
+            messageContent += lastMsg.content || '';
         } else {
             // New request/session: prepend system prompt (frontend manages context)
             const systemMessages = messages.filter(m => m.role === 'system');
@@ -1019,6 +1050,11 @@ class APIClient {
             attached_images: attachedImages,
             extra_headers: {}
         };
+        // Stable prompt prefix: must not change within one conversation,
+        // otherwise the server prompt cache is invalidated.
+        if (backgroundKnowledge) {
+            chatExtra.background_knowledge = backgroundKnowledge;
+        }
         if (this.config.enableThinking) {
             chatExtra.enable_thinking = true;
         }
@@ -1086,7 +1122,7 @@ class APIClient {
         });
 
         this.knotRunInfo = {
-            conversationId: '', promptTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, runError: false,
+            conversationId: '', promptTokens: 0, cachedTokens: null, cacheWriteTokens: null, runError: false,
             steps: 0, totalPromptTokens: 0, totalCachedTokens: 0, totalCacheWriteTokens: 0, completionTokens: 0
         };
         // Per-run summary for the UI (message footer): filled after the run.
@@ -1126,8 +1162,9 @@ class APIClient {
             }
             return fullResponse;
         } catch (error) {
-            // Error or user abort: the server session state is unknown.
-            if (conversationMode) this.resetConversation();
+            // Abort or transient failure: keep the server session and its
+            // cached prefix; only real API errors reopen the session.
+            if (conversationMode && !this.isTransientKnotError(error)) this.resetConversation();
             throw error;
         }
     }
@@ -1165,7 +1202,9 @@ class APIClient {
                     errorMessage = errorText;
                 }
             }
-            throw new Error(`Knot API error: ${errorMessage}`);
+            const httpError = new Error(`Knot API error: ${errorMessage}`);
+            httpError.knotHttpStatus = response.status;
+            throw httpError;
         }
 
         // Check if response is a stream or an error JSON
@@ -1307,15 +1346,19 @@ class APIClient {
                                         // largest prompt is the session size to watch.
                                         const u = raw.token_usage;
                                         const d = u.prompt_tokens_details || {};
+                                        // Keep null when the model does not report cache
+                                        // usage so the UI shows unknown instead of 0%.
+                                        const hasCached = d.cached_tokens !== undefined && d.cached_tokens !== null;
+                                        const hasCacheWrite = d.cache_write_tokens !== undefined && d.cache_write_tokens !== null;
                                         runInfo.steps++;
                                         runInfo.totalPromptTokens += u.prompt_tokens || 0;
-                                        runInfo.totalCachedTokens += d.cached_tokens || 0;
-                                        runInfo.totalCacheWriteTokens += d.cache_write_tokens || 0;
+                                        runInfo.totalCachedTokens += hasCached ? d.cached_tokens : 0;
+                                        runInfo.totalCacheWriteTokens += hasCacheWrite ? d.cache_write_tokens : 0;
                                         runInfo.completionTokens += u.completion_tokens || 0;
                                         if ((u.prompt_tokens || 0) >= runInfo.promptTokens) {
                                             runInfo.promptTokens = u.prompt_tokens || 0;
-                                            runInfo.cachedTokens = d.cached_tokens || 0;
-                                            runInfo.cacheWriteTokens = d.cache_write_tokens || 0;
+                                            runInfo.cachedTokens = hasCached ? d.cached_tokens : null;
+                                            runInfo.cacheWriteTokens = hasCacheWrite ? d.cache_write_tokens : null;
                                         }
                                     } else if (eventType === 'RUN_ERROR') {
                                         runInfo.runError = true;

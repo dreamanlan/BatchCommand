@@ -19,6 +19,7 @@ function llmProxyUrl(url) {
 
 class LlmClient {
   constructor(config) {
+    this.id = config.id || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
     this.name = config.name || 'LLM';
     this.type = config.type || 'openai';
     this.baseUrl = (config.baseUrl || '').replace(/\/+$/, '');
@@ -250,6 +251,7 @@ class LlmClient {
   // Serialize to plain object for localStorage
   toJSON() {
     return {
+      id: this.id,
       name: this.name,
       type: this.type,
       baseUrl: this.baseUrl,
@@ -282,8 +284,11 @@ class LlmManager {
   // Remove LLM client by index
   remove(index) {
     if (index >= 0 && index < this.clients.length) {
-      this.clients.splice(index, 1);
+      const removed = this.clients.splice(index, 1)[0];
       this._saveConfig();
+      this.secretStore.ready()
+        .then(() => this.secretStore.removeItem('llm_apikey_id_' + removed.id))
+        .catch(e => console.warn('[llm] Failed to remove secret: ' + e.message));
     }
   }
 
@@ -341,6 +346,10 @@ class LlmManager {
       if (raw) {
         const arr = JSON.parse(raw);
         this.clients = arr.map(c => new LlmClient(c));
+        // Persist generated ids once (localStorage only) so secret keys stay stable across reloads
+        if (arr.some(c => !c.id)) {
+          localStorage.setItem('aiclaw_llm_configs', JSON.stringify(this.clients.map(c => c.toJSON())));
+        }
       }
     } catch (e) {
       console.warn('[llm] Failed to load config: ' + e.message);
@@ -352,9 +361,28 @@ class LlmManager {
     try {
       await this.secretStore.ready();
       for (let i = 0; i < this.clients.length; i++) {
-        const key = await this.secretStore.getItem('llm_apikey_' + i);
+        const client = this.clients[i];
+        const idKey = 'llm_apikey_id_' + client.id;
+        let key = await this.secretStore.getItem(idKey);
+        if (!key) {
+          // One-time migration from legacy index-based key
+          const legacyKey = 'llm_apikey_' + i;
+          key = await this.secretStore.getItem(legacyKey);
+          if (key) {
+            let persisted = false;
+            try {
+              await this.secretStore.setItem(idKey, key);
+              persisted = true;
+            } catch (e) {
+              console.warn('[llm] Failed to migrate secret for ' + client.name + ': ' + e.message);
+            }
+            if (persisted) {
+              await this.secretStore.removeItem(legacyKey);
+            }
+          }
+        }
         if (key) {
-          this.clients[i].apiKey = key;
+          client.apiKey = key;
         }
       }
     } catch (e) {
@@ -378,9 +406,9 @@ class LlmManager {
       await this.secretStore.ready();
       for (let i = 0; i < this.clients.length; i++) {
         if (this.clients[i].apiKey) {
-          await this.secretStore.setItem('llm_apikey_' + i, this.clients[i].apiKey);
+          await this.secretStore.setItem('llm_apikey_id_' + this.clients[i].id, this.clients[i].apiKey);
         } else {
-          await this.secretStore.removeItem('llm_apikey_' + i);
+          await this.secretStore.removeItem('llm_apikey_id_' + this.clients[i].id);
         }
       }
     } catch (e) {

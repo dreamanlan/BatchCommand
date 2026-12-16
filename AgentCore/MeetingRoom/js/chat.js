@@ -38,7 +38,6 @@ class MeetingRoom {
     this.contextSummary = localStorage.getItem('aiclaw_context_summary') || ''; // accumulated summary from PM
     this._summarizing = false; // flag to prevent concurrent summarization
     this.pmClient = null; // LlmClient for PM (context summarizer)
-    this._loadPmConfig();
     // Host mode state
     this.pmPanel = new PmPanel();
     const self = this;
@@ -96,6 +95,7 @@ class MeetingRoom {
     // Meeting schedule: poll every 60s and remind the PM when a scheduled
     // meeting time is reached (see _checkSchedule).
     this._scheduleCheckBusy = false;
+    this._pmRequestPending = false; // single-flight guard for PM host request
     this._scheduleTimer = setInterval(this._checkSchedule.bind(this), 60000);
 
     // ContactManager for multi-session support
@@ -111,6 +111,7 @@ class MeetingRoom {
     this._saveGroupBtn = document.getElementById('save-group-btn');
     this._bindEvents();
     this._loadConfig();
+    this._loadPmConfig(); // after llmManager exists: reads PM key from SecretStore
 
     this.contactManager._onChange = function () {
       // Step 3b: detect session switch and swap messages
@@ -257,17 +258,68 @@ class MeetingRoom {
       if (saved) {
         const cfg = JSON.parse(saved);
         if (cfg.wsUrl) this._wsUrl = cfg.wsUrl;
-        if (cfg.apiKey) this._apiKey = cfg.apiKey;
+        if (cfg.apiKey) this._apiKey = cfg.apiKey; // legacy fallback, migrated by _loadSecrets
       }
     } catch (_) { }
+    this._secretsReady = this._loadSecrets();
   }
 
   _saveConfig() {
+    // Only non-secret fields go to localStorage; apiKey lives in SecretStore
     try {
       localStorage.setItem('aiclaw_config', JSON.stringify({
-        wsUrl: this._wsUrl,
-        apiKey: this._apiKey
+        wsUrl: this._wsUrl
       }));
+    } catch (_) { }
+    this._saveSecret('relay_api_key', this._apiKey);
+  }
+
+  // Persist a secret into SecretStore (fire-and-forget); empty value removes it
+  _saveSecret(name, value) {
+    if (!this.llmManager || !this.llmManager.secretStore) return Promise.resolve();
+    const store = this.llmManager.secretStore;
+    return store.ready().then(function () {
+      if (value) {
+        return store.setItem(name, value);
+      }
+      return store.removeItem(name);
+    }).catch(function (e) {
+      console.log('[chat] Failed to save secret ' + name + ':', e.message);
+    });
+  }
+
+  // relay apiKey lives in SecretStore (IndexedDB); migrate any legacy plaintext once
+  async _loadSecrets() {
+    if (!this.llmManager || !this.llmManager.secretStore) return;
+    let stored = null;
+    try {
+      await this.llmManager.secretStore.ready();
+      stored = await this.llmManager.secretStore.getItem('relay_api_key');
+    } catch (e) {
+      console.log('[chat] Failed to read relay apiKey from SecretStore:', e.message);
+    }
+    let persisted = !!stored;
+    if (stored) {
+      this._apiKey = stored;
+    } else if (this._apiKey) {
+      try {
+        await this.llmManager.secretStore.setItem('relay_api_key', this._apiKey);
+        persisted = true;
+      } catch (e) {
+        console.log('[chat] Failed to persist relay apiKey:', e.message);
+      }
+    }
+    // Drop the legacy plaintext copy only once the secret is safely stored
+    if (!persisted) return;
+    try {
+      const saved = localStorage.getItem('aiclaw_config');
+      if (saved) {
+        const cfg = JSON.parse(saved);
+        if (cfg.apiKey) {
+          delete cfg.apiKey;
+          localStorage.setItem('aiclaw_config', JSON.stringify(cfg));
+        }
+      }
     } catch (_) { }
   }
 
@@ -423,9 +475,12 @@ class MeetingRoom {
     }
   }
 
-  _connect() {
-    const url = this._wsUrl.trim();
-    const key = this._apiKey.trim();
+  async _connect() {
+    if (this._secretsReady) {
+      try { await this._secretsReady; } catch (_) { }
+    }
+    const url = (this._wsUrl || '').trim();
+    const key = (this._apiKey || '').trim();
     if (!url) {
       this._addSystemMessage('Please enter WebSocket URL');
       return;
@@ -437,6 +492,25 @@ class MeetingRoom {
 
   _disconnect() {
     this.relay.disconnect();
+  }
+
+  // Resolve the relay receiver for raw commands (/stop, /clrhist).
+  // Returns null when the current group has no members (notice already shown).
+  _resolveCommandReceiver() {
+    let receiver = this.soloTarget ? this.soloTarget : '*';
+    if (receiver === '*' && this.contactManager) {
+      const sid = this.contactManager.currentSessionId;
+      if (sid !== 'all' && this.contactManager.isGroupSession(sid)) {
+        const members = this.contactManager.getGroupMembers(sid);
+        const names = members.map(function (m) { return m.name; });
+        if (names.length === 0) {
+          this._addSystemMessage('No members in current group');
+          return null;
+        }
+        receiver = names;
+      }
+    }
+    return receiver;
   }
 
   // Shared command handler, returns true if text was a command
@@ -523,7 +597,7 @@ class MeetingRoom {
         this._addSystemMessage('Usage: /group <name1> <name2> ...');
         return true;
       }
-      const groupName = 'TmpGrp_' + Math.random().toString(36).substr(2, 6);
+      const groupName = 'TmpGrp_' + Math.random().toString(36).substring(2, 8);
       const grp = this.contactManager.createGroup(groupName, []);
       const added = [];
       const notFound = [];
@@ -621,19 +695,8 @@ class MeetingRoom {
 
     if (text === '/stop') {
       if (this.relay && this.relay.connected) {
-        let receiver = this.soloTarget ? this.soloTarget : '*';
-        if (receiver === '*' && this.contactManager) {
-          const sid = this.contactManager.currentSessionId;
-          if (sid !== 'all' && this.contactManager.isGroupSession(sid)) {
-            const members = this.contactManager.getGroupMembers(sid);
-            const names = members.map(function (m) { return m.name; });
-            if (names.length === 0) {
-              this._addSystemMessage('No members in current group');
-              return true;
-            }
-            receiver = names;
-          }
-        }
+        const receiver = this._resolveCommandReceiver();
+        if (receiver === null) return true;
         // Forward raw command without context
         this.relay.sendMessage('/stop', null, receiver, '', this.contactManager.currentSessionId);
         const targetDesc = Array.isArray(receiver) ? receiver.join(',') : receiver;
@@ -647,19 +710,8 @@ class MeetingRoom {
 
     if (text === '/clrhist' || text === '/clearhistory') {
       if (this.relay && this.relay.connected) {
-        let receiver = this.soloTarget ? this.soloTarget : '*';
-        if (receiver === '*' && this.contactManager) {
-          const sid = this.contactManager.currentSessionId;
-          if (sid !== 'all' && this.contactManager.isGroupSession(sid)) {
-            const members = this.contactManager.getGroupMembers(sid);
-            const names = members.map(function (m) { return m.name; });
-            if (names.length === 0) {
-              this._addSystemMessage('No members in current group');
-              return true;
-            }
-            receiver = names;
-          }
-        }
+        const receiver = this._resolveCommandReceiver();
+        if (receiver === null) return true;
         // Forward raw command without context
         this.relay.sendMessage(text, null, receiver, '', this.contactManager.currentSessionId);
         const targetDesc = Array.isArray(receiver) ? receiver.join(',') : receiver;
@@ -746,14 +798,15 @@ class MeetingRoom {
           return c.name !== 'AiClaw';
         });
         this.contactManager.syncFromRelayClaw(this._lastClawClients);
+        this._refreshHostExpectedCount();
       }
+
       if (data.clients && data.clients.length > 0) {
         data.clients.forEach(function (c) {
-          info += '\n  - ' + (c.name || c.id) + ' (key: ' + c.apiKey + ')';
+          info += '\n  - ' + (c.name || c.id);
         });
       }
       this._addSystemMessage(info);
-      this._forwardToWx('System', info);
     } else {
       this._addSystemMessage('[' + (data.type || 'unknown') + '] ' + JSON.stringify(data));
     }
@@ -951,7 +1004,7 @@ class MeetingRoom {
       const mmBlocks = bodyEl.querySelectorAll('pre > code.language-mermaid');
       if (mmBlocks.length > 0 && typeof mermaid !== 'undefined') {
         if (!window._chatMermaidInited) {
-          try { mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose' }); } catch (e0) { }
+          try { mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' }); } catch (e0) { }
           window._chatMermaidInited = true;
         }
         for (let m = 0; m < mmBlocks.length; m++) {
@@ -1015,7 +1068,7 @@ class MeetingRoom {
   }
   // ---- LLM Config Modal ----
 
-  _openConfigModal() {
+  async _openConfigModal() {
     // Fill prompt textarea with current value
     const promptEl = document.getElementById('system-prompt');
     if (promptEl) promptEl.value = this.systemPrompt || '';
@@ -1024,7 +1077,17 @@ class MeetingRoom {
     const pmApiKeyEl = document.getElementById('pm-api-key');
     const pmModelEl = document.getElementById('pm-model');
     if (pmBaseUrlEl) pmBaseUrlEl.value = localStorage.getItem('aiclaw_pm_base_url') || '';
-    if (pmApiKeyEl) pmApiKeyEl.value = localStorage.getItem('aiclaw_pm_api_key') || '';
+    if (pmApiKeyEl) {
+      let pmKey = '';
+      try {
+        await this.llmManager.secretStore.ready();
+        pmKey = (await this.llmManager.secretStore.getItem('pm_api_key')) || '';
+      } catch (e) {
+        console.log('[chat] Failed to read PM apiKey from SecretStore:', e.message);
+      }
+      if (!pmKey) pmKey = localStorage.getItem('aiclaw_pm_api_key') || '';
+      pmApiKeyEl.value = pmKey;
+    }
     if (pmModelEl) pmModelEl.value = localStorage.getItem('aiclaw_pm_model') || '';
     // Fill WeChat Bridge checkbox
     const wxEnabledEl = document.getElementById('wx-enabled');
@@ -1055,13 +1118,10 @@ class MeetingRoom {
     if (pmBaseUrlEl) {
       localStorage.setItem('aiclaw_pm_base_url', pmBaseUrlEl.value.trim());
     }
-    if (pmApiKeyEl) {
-      localStorage.setItem('aiclaw_pm_api_key', pmApiKeyEl.value.trim());
-    }
     if (pmModelEl) {
       localStorage.setItem('aiclaw_pm_model', pmModelEl.value.trim());
     }
-    this._loadPmConfig(); // Reload PM client with new config
+    this._savePmKeyAndReload(pmApiKeyEl ? pmApiKeyEl.value.trim() : null); // Persist PM key then reload
     // Save any field changes
     // Save WeChat Bridge config
     // Save Relay config
@@ -1261,7 +1321,7 @@ class MeetingRoom {
     if (!password) return;
     const keys = [
       'aiclaw_config', 'aiclaw_system_prompt', 'aiclaw_context_summary',
-      'aiclaw_pm_base_url', 'aiclaw_pm_api_key', 'aiclaw_pm_model',
+      'aiclaw_pm_base_url', 'aiclaw_pm_model',
       'aiclaw_llm_configs',
       'aiclaw_groups', 'aiclaw_sessions',
       'aiclaw_wx_enabled'
@@ -1271,15 +1331,39 @@ class MeetingRoom {
       const v = localStorage.getItem(k);
       if (v !== null) data[k] = v;
     });
+    // Never export a plaintext relay apiKey inside aiclaw_config
+    if (data['aiclaw_config']) {
+      try {
+        const cfg = JSON.parse(data['aiclaw_config']);
+        if (cfg.apiKey) {
+          delete cfg.apiKey;
+          data['aiclaw_config'] = JSON.stringify(cfg);
+        }
+      } catch (_) { }
+    }
     // Also export apiKeys from SecretStore (stored in IndexedDB, not localStorage)
     try {
       await this.llmManager.secretStore.ready();
       for (let i = 0; i < this.llmManager.clients.length; i++) {
-        const apiKey = await this.llmManager.secretStore.getItem('llm_apikey_' + i);
+        const client = this.llmManager.clients[i];
+        const key = (client && client.id) ? ('llm_apikey_id_' + client.id) : ('llm_apikey_' + i);
+        const apiKey = await this.llmManager.secretStore.getItem(key);
         if (apiKey) {
-          data['__secret__llm_apikey_' + i] = apiKey;
+          data['__secret__' + key] = apiKey;
         }
       }
+
+      // Relay and PM apiKeys live in SecretStore; fall back to legacy plaintext once
+      let relayKey = await this.llmManager.secretStore.getItem('relay_api_key');
+      if (!relayKey) {
+        try {
+          relayKey = JSON.parse(localStorage.getItem('aiclaw_config') || '{}').apiKey || '';
+        } catch (_) { }
+      }
+      if (relayKey) data['__secret__relay_api_key'] = relayKey;
+      let pmKey = await this.llmManager.secretStore.getItem('pm_api_key');
+      if (!pmKey) pmKey = localStorage.getItem('aiclaw_pm_api_key') || '';
+      if (pmKey) data['__secret__pm_api_key'] = pmKey;
     } catch (e) {
       console.log('[Export] Warning: failed to read SecretStore apiKeys:', e.message);
     }
@@ -1438,21 +1522,23 @@ class MeetingRoom {
           inp = document.createElement('input');
           inp.type = 'checkbox';
           inp.checked = fd.value === true;
-          // Persist immediately: checkbox has no explicit save gesture,
-          // and toggling On/Off button would otherwise overwrite unsaved state.
-          if (fd.label === 'Stateless') {
-            inp.addEventListener('change', function () {
-              client.updateConfig({ stateless: inp.checked });
-              self.llmManager._saveConfig();
-            });
-          }
         } else {
           inp = document.createElement('input');
           inp.type = fd.type;
           inp.value = fd.value;
         }
+        // Persist every field immediately so ON/OFF re-render never discards edits
         inp.addEventListener('change', function () {
-          title.textContent = fields.querySelector('input').value || 'LLM #' + (index + 1);
+          const cfg = {};
+          if (fd.label === 'Name') cfg.name = inp.value;
+          else if (fd.label === 'Type') cfg.type = inp.value;
+          else if (fd.label === 'Base URL') cfg.baseUrl = inp.value;
+          else if (fd.label === 'API Key') cfg.apiKey = inp.value;
+          else if (fd.label === 'Anydev Host') cfg.anydevHost = inp.value;
+          else if (fd.label === 'Model') cfg.model = inp.value || null;
+          else if (fd.label === 'Stateless') cfg.stateless = inp.checked;
+          self.llmManager.update(index, cfg);
+          title.textContent = client.name || 'LLM #' + (index + 1);
         });
         // For Type select, add handler to show/hide fields based on type
         if (fd.label === 'Type') {
@@ -1546,14 +1632,19 @@ class MeetingRoom {
                 if (sid !== 'all' && this.contactManager.isGroupSession(sid)) {
                   const members = this.contactManager.getGroupMembers(sid);
                   const names = members.map(function (m) { return m.name; });
-                  if (names.length === 0) return;
-                  receiver = names;
+                  // No group members: skip the relay only. Returning here used
+                  // to abort the whole queue pass, dropping the host reply
+                  // count and the round archiving further down.
+                  receiver = names.length === 0 ? null : names;
                 }
               }
-              const ctx = this._buildContextString();
-              const relayContent = ctx.content || ('[' + sender + '] ' + text);
-              console.log('[chat] relay forward (pm): sid=' + (this.contactManager ? this.contactManager.currentSessionId : 'N/A') + ', receiver=' + JSON.stringify(receiver));
-              this.relay.sendMessage(relayContent, null, receiver, ctx.context, opts.channelId);
+              if (receiver) {
+                const ctx = this._buildContextString();
+                const relayContent = ctx.content || ('[' + sender + '] ' + text);
+                console.log('[chat] relay forward (pm): sid=' + (this.contactManager ? this.contactManager.currentSessionId : 'N/A') + ', receiver=' + JSON.stringify(receiver));
+                this.relay.sendMessage(relayContent, null, receiver, ctx.context, opts.channelId);
+              }
+
             }
           }
         }
@@ -1578,17 +1669,22 @@ class MeetingRoom {
           if (sid !== 'all' && this.contactManager.isGroupSession(sid)) {
             const members = this.contactManager.getGroupMembers(sid);
             const names = members.map(function (m) { return m.name; });
-            if (names.length === 0) return;
-            receiver = names;
+            // No group members: skip the relay only. Returning used to abort
+            // the whole queue pass, so the host round reset, the PM trigger
+            // and the round archiving below never ran.
+            receiver = names.length === 0 ? null : names;
           }
         }
-        const ctx = this._buildContextString();
-        // Fallback: if currentMessages is empty, use current text as content
-        // so peer LLM has a user message to work with.
-        const relayContent = ctx.content || ('[' + sender + '] ' + text);
-        console.log('[chat] relay forward (user): sid=' + (this.contactManager ? this.contactManager.currentSessionId : 'N/A') + ', receiver=' + JSON.stringify(receiver));
+        if (receiver) {
+          const ctx = this._buildContextString();
+          // Fallback: if currentMessages is empty, use current text as content
+          // so peer LLM has a user message to work with.
+          const relayContent = ctx.content || ('[' + sender + '] ' + text);
+          console.log('[chat] relay forward (user): sid=' + (this.contactManager ? this.contactManager.currentSessionId : 'N/A') + ', receiver=' + JSON.stringify(receiver));
 
-        this.relay.sendMessage(relayContent, null, receiver, ctx.context, opts.channelId);
+          this.relay.sendMessage(relayContent, null, receiver, ctx.context, opts.channelId);
+        }
+
       }
       // Forward user message to WeChat
       if (!opts.fromWx) {
@@ -1727,6 +1823,10 @@ class MeetingRoom {
     const entry = { role: role, content: content };
     if (name) entry.name = name;
     data.currentMessages.push(entry);
+    // Bound per-session context, otherwise non-current sessions grow forever
+    while (data.currentMessages.length > this.MAX_CONTEXT_COUNT) {
+      data.currentMessages.shift();
+    }
   }
 
 
@@ -1849,9 +1949,10 @@ class MeetingRoom {
       return;
     }
     this._summarizing = true;
-    // Snapshot history messages for summarization, keep current round
+    // Snapshot history messages for summarization, keep current round.
+    // Do NOT clear historyMessages here: if the PM request fails the history
+    // would be lost forever. Drop the summarized entries only after success.
     const snapshot = this._trimHistoryByLength(this.historyMessages, this.MAX_CONTEXT_CHARS);
-    this.historyMessages = [];
     // Build summarization request
     const SUMMARIZE_PROMPT = 'Please summarize the following conversation into a concise context summary. Keep key information, decisions, and conclusions. Remove redundant dialogue:\n\nIMPORTANT: Never omit any underscores in variable names, paths, or formulas. Strictly preserve all snake_case formatting.\n\n';
     let conversationText = '';
@@ -1868,19 +1969,44 @@ class MeetingRoom {
         self.contextSummary = (self.contextSummary ? self.contextSummary + '\n---\n' : '') + reply;
         localStorage.setItem('aiclaw_context_summary', self.contextSummary);
         console.log('[PM] summarize reply:', reply.substring(0, 300));
+        // Drop only the messages actually covered by the summary (match by
+        // reference) so anything appended while the request was in flight stays.
+        self.historyMessages = self.historyMessages.filter(function (m) {
+          return snapshot.indexOf(m) < 0;
+        });
       }
       self._summarizing = false;
     }).catch(function (err) {
       console.error('PM summarization failed:', err);
-      self._appendSystemMessage('[PM] Summarization failed: ' + err.message);
+      self._addSystemMessage('[PM] Summarization failed: ' + err.message);
       self._summarizing = false;
     });
   }
 
-  _loadPmConfig() {
+  async _loadPmConfig() {
     const pmBaseUrl = localStorage.getItem('aiclaw_pm_base_url') || '';
-    const pmApiKey = localStorage.getItem('aiclaw_pm_api_key') || '';
     const pmModel = localStorage.getItem('aiclaw_pm_model') || '';
+    let pmApiKey = '';
+    try {
+      await this.llmManager.secretStore.ready();
+      pmApiKey = (await this.llmManager.secretStore.getItem('pm_api_key')) || '';
+    } catch (e) {
+      console.log('[chat] Failed to read PM apiKey from SecretStore:', e.message);
+    }
+    if (!pmApiKey) {
+      // One-time migration from the legacy plaintext copy
+      const legacy = localStorage.getItem('aiclaw_pm_api_key') || '';
+      if (legacy) {
+        pmApiKey = legacy;
+        try {
+          await this.llmManager.secretStore.ready();
+          await this.llmManager.secretStore.setItem('pm_api_key', legacy);
+          localStorage.removeItem('aiclaw_pm_api_key');
+        } catch (e) {
+          console.log('[chat] Failed to migrate PM apiKey:', e.message);
+        }
+      }
+    }
     if (pmBaseUrl && pmApiKey) {
       this.pmClient = new LlmClient({
         name: 'PM',
@@ -1894,6 +2020,25 @@ class MeetingRoom {
       this.pmClient = null;
     }
   }
+
+  // Persist the PM apiKey (if given) then rebuild the PM client
+  async _savePmKeyAndReload(pmKey) {
+    if (pmKey !== null) {
+      try {
+        await this.llmManager.secretStore.ready();
+        if (pmKey) {
+          await this.llmManager.secretStore.setItem('pm_api_key', pmKey);
+        } else {
+          await this.llmManager.secretStore.removeItem('pm_api_key');
+        }
+        localStorage.removeItem('aiclaw_pm_api_key');
+      } catch (e) {
+        console.log('[chat] Failed to save PM apiKey:', e.message);
+      }
+    }
+    await this._loadPmConfig();
+  }
+
   _updateSoloDisplay() {
     let el = document.getElementById('solo-display');
     if (!el) {
@@ -2042,24 +2187,22 @@ class MeetingRoom {
         })
         .catch(function (err) {
           self._addSystemMessage('[' + client.name + ' error] ' + err.message);
+          // Count the failed participant as replied, otherwise the round
+          // waits for the full host timeout.
+          if (self._hostActive) self._onHostReply();
         });
+
     });
   }
 
   // --- Host mode methods ---
 
-  _startHostRound(channelId) {
-    if (this.muted) return; // only in Host mode
-    this._hostChannelId = channelId || (this.contactManager && this.contactManager.currentSessionId) || null;
-    // Query status to refresh client list
-    this._sendControl('status');
-    // Calculate expected replies: mirror _forwardToLlm and relay forward(user) filters
+  // LLM clients expected to answer the current round (mirrors the
+  // _forwardToLlm filters).
+  _countHostLlmClients(isGroup, members) {
     const self = this;
-    const sid = this._hostChannelId;
-    const isGroup = sid && sid !== 'all' && this.contactManager && this.contactManager.isGroupSession(sid);
-    const members = isGroup ? this.contactManager.getGroupMembers(sid) : null;
-    const soloIsLlm = this.soloTarget && this.llmManager && this.llmManager.clients.some(function (c) { return c.name === self.soloTarget; });
-    const llmCount = this.llmManager ? this.llmManager.clients.filter(function (c) {
+    if (!this.llmManager) return 0;
+    return this.llmManager.clients.filter(function (c) {
       if (!c.enabled) return false;
       if (self.soloTarget && c.name !== self.soloTarget) return false;
       if (isGroup) {
@@ -2068,29 +2211,78 @@ class MeetingRoom {
         return members.some(function (m) { return m.id === cid; });
       }
       return true;
-    }).length : 0;
-    let clawCount;
-    if (soloIsLlm) {
-      clawCount = 0;
-    } else if (this.soloTarget) {
-      clawCount = this._lastClawClients.some(function (c) { return c.name === self.soloTarget; }) ? 1 : 0;
-    } else if (isGroup) {
-      clawCount = this._lastClawClients.filter(function (c) {
+    }).length;
+  }
+
+  // AiClaw clients expected to answer, derived from the cached relay list.
+  _countHostClawClients(isGroup, members) {
+    const self = this;
+    const soloIsLlm = this.soloTarget && this.llmManager && this.llmManager.clients.some(function (c) { return c.name === self.soloTarget; });
+    if (soloIsLlm) return 0;
+    if (this.soloTarget) {
+      return this._lastClawClients.some(function (c) { return c.name === self.soloTarget; }) ? 1 : 0;
+    }
+    if (isGroup) {
+      return this._lastClawClients.filter(function (c) {
         const cid = self.contactManager.findContactIdByName(c.name);
         if (!cid) return false;
         return members.some(function (m) { return m.id === cid; });
       }).length;
-    } else {
-      clawCount = this._lastClawClients.length;
     }
-    this._hostExpectedCount = llmCount + clawCount;
+    return this._lastClawClients.length;
+  }
+
+  _computeHostExpectedCount() {
+    const sid = this._hostChannelId;
+    const isGroup = !!(sid && sid !== 'all' && this.contactManager && this.contactManager.isGroupSession(sid));
+    const members = isGroup ? this.contactManager.getGroupMembers(sid) : null;
+    return this._countHostLlmClients(isGroup, members) + this._countHostClawClients(isGroup, members);
+  }
+
+  // Apply a freshly received client list to a round that has not seen a
+  // reply yet: the first round of a session starts from a stale snapshot.
+  _refreshHostExpectedCount() {
+    if (!this._hostActive || this._hostRoundCount > 0) return;
+    const expected = this._computeHostExpectedCount();
+    if (expected === this._hostExpectedCount) return;
+    console.log('[Host] expected replies ' + this._hostExpectedCount + ' -> ' + expected + ' (fresh status)');
+    this._hostExpectedCount = expected;
+    if (this._hostRoundCount >= this._hostExpectedCount) {
+      this._onRoundComplete();
+    }
+  }
+
+  _startHostRound(channelId) {
+    if (this.muted) return; // only in Host mode
+    // Re-entry guard: a live round owns the timer and the counters. Starts
+    // used to stack timers, so a stale timer completed the next round early
+    // and fired an extra PM turn.
+    if (this._hostActive) return;
+    this._cancelHostRound();
+    this._hostChannelId = channelId || (this.contactManager && this.contactManager.currentSessionId) || null;
+    // Query status to refresh client list
+    this._sendControl('status');
+    const self = this;
+    // Expected replies: LLM clients plus relayed AiClaw clients. The claw
+    // side reads the cached client list, so the status reply sent above can
+    // still adjust it through _refreshHostExpectedCount.
+    this._hostExpectedCount = this._computeHostExpectedCount();
     this._hostRoundCount = 0;
     this._hostActive = true;
     if (this._hostExpectedCount === 0) {
-      // No participants, trigger PM immediately
+      // No participants: let the PM speak, but throttle so an empty room
+      // cannot spin round -> PM -> round forever.
+      const now = Date.now();
+      if (this._lastEmptyHostAt && now - this._lastEmptyHostAt < 60000) {
+        console.log('[Host] empty round throttled, ' + (now - this._lastEmptyHostAt) + 'ms since last');
+        this._hostActive = false;
+        return;
+      }
+      this._lastEmptyHostAt = now;
       this._onRoundComplete();
       return;
     }
+
     // Start timeout timer
     this._hostTimer = setTimeout(function () {
       if (self._hostActive) {
@@ -2170,9 +2362,16 @@ class MeetingRoom {
     if (!this.pmClient) {
       return;
     }
+    // A user message can cancel and restart a host round while the previous
+    // PM reply is still in flight; keep only one PM request outstanding.
+    if (this._pmRequestPending) {
+      console.log('[Host] PM request skipped, previous one still pending');
+      return;
+    }
+    this._pmRequestPending = true;
     const self = this;
-    // Build PM prompt from private chat history
-    const pmChatHistory = this.pmPanel.messages;
+    // PM private chat is injected by _buildLlmMessages(includePmPrivate=true)
+    // below; do not duplicate it into the system prompt here.
     let pmSysPrompt = 'You are the meeting host/moderator. ';
     if (reminder) {
       // Scheduled-meeting reminder: the PM decides how to react (announce
@@ -2188,18 +2387,13 @@ class MeetingRoom {
         + 'Meeting api calls go into your reply as MetaDSL code blocks; assignments must ALSO be stated in plain text, '
         + 'because attendees not connected to this AgentCore can only be reached through the chat.\n';
     }
-    if (pmChatHistory.length > 0) {
-      pmSysPrompt += 'The user gave you these instructions:\n';
-      pmChatHistory.forEach(function (msg) {
-        pmSysPrompt += '[' + msg.role + '] ' + msg.content + '\n';
-      });
-    }
     pmSysPrompt += 'As the host, please provide your moderation comment, summary, or guide the discussion. Keep it concise.';
     // Build context using meeting room messages with PM-specific system prompt
     const hostPrompt = this._buildLlmMessages(pmSysPrompt, true);
     console.log('[Host] PM request, messages count:', hostPrompt.length);
     this.pmClient.chat(hostPrompt)
       .then(function (reply) {
+        self._pmRequestPending = false;
         // If switched to Mute while PM was thinking, discard reply
         if (self.muted) {
           console.log('[Host] PM reply discarded (switched to Mute)');
@@ -2213,6 +2407,7 @@ class MeetingRoom {
         self._enqueueMessage('PM', reply, 'claw', { forward: true, pmTrigger: true, isAiClawMessage: true, channelId: self._hostChannelId });
       })
       .catch(function (err) {
+        self._pmRequestPending = false;
         self._addSystemMessage('[PM Host error] ' + err.message);
       });
   }
@@ -2228,10 +2423,13 @@ class MeetingRoom {
       return;
     }
     if (typeof metadslExecutor === 'undefined' || !metadslExecutor.isReady()) {
+      // connect() only registers the channel; retry on the next poll.
+      if (typeof metadslExecutor !== 'undefined') metadslExecutor.connect();
       return;
     }
     const self = this;
     this._scheduleCheckBusy = true;
+
     metadslExecutor.execute('get_schedule("aichat")', null, 'schedule')
       .then(function (result) {
         self._scheduleCheckBusy = false;
@@ -2285,17 +2483,20 @@ class MeetingRoom {
   // unfinished meeting, or call it off. Its reply carries pmTrigger, so a
   // full attendee round starts naturally when the PM speaks.
   _fireScheduleReminder(item) {
+    // Never interrupt a running host round. Do not mark it fired either:
+    // the flag used to be written before this check, so a reminder that
+    // collided with a host round was swallowed for the whole day.
+    if (this._hostActive) {
+      console.log('[schedule] host round running, reminder for "' + item.title + '" deferred');
+      return;
+    }
     const today = (function (d) {
       return d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
     })(new Date());
     try {
       localStorage.setItem('aiclaw_schedule_fired_' + item.idx + '_' + today, '1');
     } catch (e) { /* storage unavailable */ }
-    // Never interrupt a running host round: mark fired and skip.
-    if (this._hostActive) {
-      console.log('[schedule] host round running, reminder for "' + item.title + '" skipped');
-      return;
-    }
+
     console.log('[schedule] firing reminder for "' + item.title + '" in ' + item.channel);
     this._hostChannelId = item.channel;
     const reminder = 'scheduled meeting "' + item.title + '" is due now in room '

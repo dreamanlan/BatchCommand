@@ -136,6 +136,10 @@ namespace AgentCore
             BatchCommand.BatchScript.Register("send_response_to_inject", "send_response_to_inject(responseJson)", new ExpressionFactoryHelper<SendResponseToInjectExp>());
             BatchCommand.BatchScript.Register("start_auto_plan", "start_auto_plan() - start the auto plan loop (planning reminders) on the main page", new ExpressionFactoryHelper<StartAutoPlanExp>());
             BatchCommand.BatchScript.Register("stop_auto_plan", "stop_auto_plan() - stop the auto plan loop (planning reminders) on the main page", new ExpressionFactoryHelper<StopAutoPlanExp>());
+            BatchCommand.BatchScript.Register("chat_to_agent", "chat_to_agent(target, content) - send an agent-to-agent chat message through the relay; returns true when the command was dispatched, delivery is asynchronous", new ExpressionFactoryHelper<ChatToAgentExp>());
+            BatchCommand.BatchScript.Register("async_list_groups", "async_list_groups() - ask the meeting room page for the group list through the relay; returns true when the command was dispatched, the result arrives asynchronously", new ExpressionFactoryHelper<AsyncListGroupsExp>());
+            BatchCommand.BatchScript.Register("async_list_group_members", "async_list_group_members(group) - ask the meeting room page for the members of a group through the relay; returns true when the command was dispatched, the result arrives asynchronously", new ExpressionFactoryHelper<AsyncListGroupMembersExp>());
+
 
             BatchCommand.BatchScript.Register("hot_reload", "hot_reload()", new ExpressionFactoryHelper<HotReloadExp>());
             BatchCommand.BatchScript.Register("reopen_browser", "reopen_browser() - reopen the browser: close all pages, then reopen them. (no dll update)", new ExpressionFactoryHelper<ReopenBrowserExp>());

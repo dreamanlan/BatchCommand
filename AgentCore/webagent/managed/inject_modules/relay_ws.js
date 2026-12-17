@@ -190,7 +190,53 @@ class RelayWs {
     });
   }
 
+  // Agent-to-agent chat (type=agent_message). Resolves with the relay
+      // agent_message_result ({ok, delivered, fallback, error, ...}); rejects
+      // when the relay is not connected, the send fails or no result arrives.
+      // requestId uses an "am_" prefix so it cannot collide with the "req_"
+      // ids used by message callbacks.
+      sendAgentMessage(target, content, opts) {
+        opts = opts || {};
+        const id = 'am_' + (++this.reqId) + '_' + Date.now().toString(36);
+        return new Promise((resolve, reject) => {
+          this.callbacks[id] = { resolve, reject, timer: null };
+          this.callbacks[id].timer = setTimeout(() => {
+            if (this.callbacks[id]) {
+              delete this.callbacks[id];
+              reject(new Error('Timeout'));
+            }
+          }, opts.timeout || 60000);
+          const sent = this._send({
+            type: 'agent_message',
+            kind: 'chat',
+            target: target,
+            content: content,
+            requestId: id
+          });
+          if (!sent) {
+            clearTimeout(this.callbacks[id].timer);
+            delete this.callbacks[id];
+            reject(new Error('relay not connected'));
+          }
+        });
+      }
+
+        // Send an agent query (type=agent_message) without registering a reply
+  // callback. Used by async_list_groups / async_list_group_members; the
+  // answer arrives later as a separate agent_message from the target.
+  sendAgentQuery(target, kind, content) {
+    const id = 'alg_' + (++this.reqId) + '_' + Date.now().toString(36);
+    return this._send({
+      type: 'agent_message',
+      kind: kind,
+      target: target,
+      content: content,
+      requestId: id
+    });
+  }
+
   // Push a message without waiting for response (fire-and-forget).
+
   // When the relay connection is down the push is queued (bounded) and
   // flushed after reconnect + auth instead of being silently dropped.
   // No inbound gate: LLM replies are always forwarded. With no channelId

@@ -320,7 +320,21 @@ class RelayPanel {
         this._chatLog('[wx] ' + wxStatus.status + (wxStatus.message ? ' ' + wxStatus.message : ''));
         return;
       }
-      // Display server-push messages in chat log
+      // Agent-to-agent message (type=agent_message): only webagent wraps it
+          // as an LLM prompt; the reply then goes through the normal relay path.
+          if (data.type === 'agent_message') {
+            const fromName = String(data.sender || 'unknown');
+            const agentText = String(data.content || data.text || '');
+            this._chatLog('[agent] from ' + fromName + ': ' + agentText);
+            if (agentText && this.remoteEnabled && this.metadslWorker) {
+              const agentPrompt = '[agent message from ' + fromName + ']\n' + agentText +
+                '\nHandle the message above and reply with the content to send back.';
+              this.metadslWorker.queueReply(agentPrompt, true, null);
+            }
+            return;
+          }
+
+          // Display server-push messages in chat log
       const msgText = data.content || data.text;
       if (data.type === 'message' && msgText) {
         // Check for /stop, /clrhist, /clearhistory commands (possibly with sender prefix like "[name] /cmd")

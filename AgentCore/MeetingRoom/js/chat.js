@@ -379,12 +379,39 @@ class MeetingRoom {
         });
         self._sidebarContactsEl.appendChild(div);
       });
+      // Render agent sessions (receive-only, key prefix agent-)
+      const agentSids = Object.keys(this._sessionData || {}).filter(function (k) {
+        return cm.isAgentSession(k);
+      });
+      if (cm.currentSessionId && cm.isAgentSession(cm.currentSessionId) && agentSids.indexOf(cm.currentSessionId) < 0) {
+        agentSids.push(cm.currentSessionId);
+      }
+      agentSids.sort();
+      agentSids.forEach(function (sid) {
+        const div = document.createElement('div');
+        div.className = 'sidebar-item sidebar-agent';
+        if (cm.currentSessionId === sid) {
+          div.className += ' active';
+        }
+        div.textContent = '[Agent] ' + sid.substring(6);
+        div.dataset.sessionId = sid;
+        div.addEventListener('click', function () {
+          cm.switchSession(this.dataset.sessionId);
+        });
+        self._sidebarContactsEl.appendChild(div);
+      });
     }
   }
 
   _renderMembers() {
     const cm = this.contactManager;
     const sessionId = cm.currentSessionId || 'all';
+    if (cm.isAgentSession(sessionId)) {
+      // Agent session is receive-only: no group announcement or member list
+      if (this._announcementEl) this._announcementEl.parentElement.style.display = 'none';
+      if (this._membersListEl) this._membersListEl.innerHTML = '';
+      return;
+    }
     const session = cm.getSession(sessionId);
     // Update announcement area
     if (this._announcementEl) {
@@ -497,6 +524,10 @@ class MeetingRoom {
   // Resolve the relay receiver for raw commands (/stop, /clrhist).
   // Returns null when the current group has no members (notice already shown).
   _resolveCommandReceiver() {
+    if (this.contactManager && this.contactManager.isAgentSession(this.contactManager.currentSessionId)) {
+      this._addSystemMessage('Agent session is receive-only, command not sent');
+      return null;
+    }
     let receiver = this.soloTarget ? this.soloTarget : '*';
     if (receiver === '*' && this.contactManager) {
       const sid = this.contactManager.currentSessionId;
@@ -747,6 +778,10 @@ class MeetingRoom {
   _sendMessage() {
     const text = this.chatInput.value.trim();
     if (!text) return;
+    if (this.contactManager && this.contactManager.isAgentSession(this.contactManager.currentSessionId)) {
+      this._addSystemMessage('Agent session is receive-only. Switch to another session to send.');
+      return;
+    }
     this.chatInput.value = '';
 
     // Handle commands (shared with WeChat messages)
@@ -789,6 +824,48 @@ class MeetingRoom {
       content = this._handleMetaDSL(content, sender, relayChannelId);
 
       this._enqueueMessage(sender, content, 'claw', { forward: true, hostReply: true, fromRelay: true, channelId: relayChannelId });
+    } else if (data.type === 'agent_message') {
+      // Agent-to-agent message: answer or display only; never enqueued, forwarded or sent to LLM
+      const agentSender = data.sender || 'Unknown';
+      const agentReqId = data.requestId;
+      if (data.kind === 'group_list' || data.kind === 'group_members') {
+        const cm = this.contactManager;
+        let replyText = '';
+        if (data.kind === 'group_list') {
+          const groups = cm.getAllGroups();
+          replyText = '群组列表（共 ' + groups.length + ' 个）：';
+          groups.forEach(function (g) {
+            replyText += '\n- ' + g.name + ' (id=' + g.id + ')，成员 ' + cm.getGroupMembers(g.id).length + ' 人';
+          });
+        } else {
+          const agentQuery = String(data.content || '').trim();
+          let agentGroup = cm.getGroup(agentQuery);
+          if (!agentGroup) {
+            agentGroup = cm.getAllGroups().filter(function (x) { return x.name === agentQuery; })[0] || null;
+          }
+          if (!agentGroup) {
+            replyText = '未找到群组：' + agentQuery;
+          } else {
+            const memberNames = cm.getGroupMembers(agentGroup.id).map(function (m) { return m.name; });
+            replyText = '群组 ' + agentGroup.name + ' 成员（' + memberNames.length + ' 人）：' + memberNames.join('、');
+          }
+        }
+        if (this.relay && this.relay.sendAgentReply) {
+          this.relay.sendAgentReply(agentSender, 'chat', replyText, agentReqId);
+        }
+        console.log('[chat] agent query answered: kind=' + data.kind + ', to=' + agentSender);
+      } else {
+        const agentSid = 'agent-' + agentSender;
+        const agentText = data.content || data.text || '';
+        if (this.contactManager.currentSessionId === agentSid) {
+          this._addMessage(agentSender, agentText, 'claw');
+        } else {
+          this._addMessageToSession(agentSid, agentSender, agentText, 'claw');
+        }
+        this._renderSidebar();
+      }
+    } else if (data.type === 'agent_message_result') {
+      console.log('[chat] agent_message_result: ' + JSON.stringify(data));
     } else if (data.type === 'control_status') {
       let info = 'Relay status:';
       info += ' connections: ' + data.totalConnections;
@@ -845,6 +922,10 @@ class MeetingRoom {
     const text = data.text || '';
     if (!text) return;
 
+    if (this.contactManager && this.contactManager.isAgentSession(this.contactManager.currentSessionId)) {
+      this.contactManager.switchSession('all');
+      this._addSystemMessage('Agent session is receive-only, WeChat message routed to all room');
+    }
     // Record pending reply info
     this._wxPendingReplies[userId] = {
       contextToken: data.context_token || '',
@@ -1638,12 +1719,16 @@ class MeetingRoom {
                   receiver = names.length === 0 ? null : names;
                 }
               }
+              if (this.contactManager && this.contactManager.isAgentSession(opts.channelId || this.contactManager.currentSessionId || '')) {
+                receiver = null;
+              }
               if (receiver) {
                 const ctx = this._buildContextString();
                 const relayContent = ctx.content || ('[' + sender + '] ' + text);
                 console.log('[chat] relay forward (pm): sid=' + (this.contactManager ? this.contactManager.currentSessionId : 'N/A') + ', receiver=' + JSON.stringify(receiver));
                 this.relay.sendMessage(relayContent, null, receiver, ctx.context, opts.channelId);
               }
+
 
             }
           }
@@ -1660,8 +1745,10 @@ class MeetingRoom {
       // muted only controls PM auto-scheduling in host mode, not user forward.
       this._forwardToLlm(text, 'user', opts.channelId);
       // Always forward to relay regardless of mute
+      // Agent sessions are receive-only: user messages from them are never relayed
+      const userFwdIsAgent = !!(opts.channelId && this.contactManager && this.contactManager.isAgentSession(opts.channelId));
       const soloIsLlm = this.soloTarget && this.llmManager.clients.some(function (c) { return c.name === this.soloTarget; }.bind(this));
-      if (!soloIsLlm && this.relay && this.relay.connected) {
+      if (!soloIsLlm && !userFwdIsAgent && this.relay && this.relay.connected) {
         let receiver = this.soloTarget ? this.soloTarget : '*';
         // Group session filter: only relay to group members
         if (receiver === '*' && this.contactManager) {
@@ -2127,6 +2214,10 @@ class MeetingRoom {
   _forwardToLlm(text, senderName, channelId) {
     const self = this;
     const capturedChannelId = channelId || this.contactManager.currentSessionId;
+    if (capturedChannelId && this.contactManager && this.contactManager.isAgentSession(capturedChannelId)) {
+      console.log('[chat] forwardToLlm skipped: agent session is receive-only');
+      return;
+    }
     console.log('[chat] forwardToLlm: channelId param=' + channelId + ' capturedChannelId=' + capturedChannelId);
     // Build messages array with full context for LLM
     const prompt = this._buildLlmMessages();
@@ -2258,8 +2349,13 @@ class MeetingRoom {
     // used to stack timers, so a stale timer completed the next round early
     // and fired an extra PM turn.
     if (this._hostActive) return;
+    const hostSid = channelId || (this.contactManager && this.contactManager.currentSessionId) || null;
+    if (hostSid && this.contactManager && this.contactManager.isAgentSession(hostSid)) {
+      this._addSystemMessage('Agent session is receive-only, host round not started');
+      return;
+    }
     this._cancelHostRound();
-    this._hostChannelId = channelId || (this.contactManager && this.contactManager.currentSessionId) || null;
+    this._hostChannelId = hostSid;
     // Query status to refresh client list
     this._sendControl('status');
     const self = this;
@@ -2497,8 +2593,13 @@ class MeetingRoom {
       localStorage.setItem('aiclaw_schedule_fired_' + item.idx + '_' + today, '1');
     } catch (e) { /* storage unavailable */ }
 
+    if (this.contactManager && this.contactManager.isAgentSession(item.channel || '')) {
+      console.warn('[schedule] skip reminder for agent session: ' + item.channel);
+      return;
+    }
     console.log('[schedule] firing reminder for "' + item.title + '" in ' + item.channel);
     this._hostChannelId = item.channel;
+
     const reminder = 'scheduled meeting "' + item.title + '" is due now in room '
       + item.channel + '. Announce and host it (open_meeting for a new one, or continue the unfinished one).';
     const self = this;

@@ -642,6 +642,50 @@ class RelayTransport {
         }
         return true;
       }
+      if (msg.command === 'chat_to_agent') {
+        const params = msg.params || {};
+        const target = String(params.target || '').trim();
+        const content = (params.content === undefined || params.content === null) ? '' : String(params.content);
+        const relayWs = (typeof window !== 'undefined' && window.Relay) ? window.Relay.ws : null;
+        if (!target || !relayWs || typeof relayWs.sendAgentMessage !== 'function') {
+          this.logger.warn('chat_to_agent not dispatched: target or relay client unavailable');
+          return true;
+        }
+        const logger = this.logger;
+        relayWs.sendAgentMessage(target, content).then((reply) => {
+          if (reply && reply.ok === false) {
+            logger.warn('chat_to_agent not delivered to ' + target + ': ' + (reply.error || 'unknown'));
+          } else {
+            logger.info('chat_to_agent delivered to ' + target + (reply && reply.fallback ? ' (meeting room fallback)' : ''));
+          }
+        }, (e) => {
+          logger.warn('chat_to_agent failed for ' + target + ': ' + String(e && e.message ? e.message : e));
+        });
+        return true;
+      }
+
+      if (msg.command === 'async_list_groups' || msg.command === 'async_list_group_members') {
+        const params = msg.params || {};
+        const kind = msg.command === 'async_list_groups' ? 'group_list' : 'group_members';
+        const content = kind === 'group_list' ? '' : String(params.group || params.content || '').trim();
+        const relayWs = (typeof window !== 'undefined' && window.Relay) ? window.Relay.ws : null;
+        if (!relayWs || typeof relayWs.sendAgentQuery !== 'function') {
+          this.logger.warn(msg.command + ' not dispatched: relay client unavailable');
+          return true;
+        }
+        if (kind === 'group_members' && !content) {
+          this.logger.warn('async_list_group_members not dispatched: group is empty');
+          return true;
+        }
+        const sent = relayWs.sendAgentQuery('AiClaw', kind, content);
+        if (!sent) {
+          this.logger.warn(msg.command + ' not dispatched: relay not connected');
+        } else {
+          this.logger.info(msg.command + ' sent to AiClaw (kind=' + kind + ')');
+        }
+        return true;
+      }
+
       if (typeof window !== 'undefined' && typeof window.onAgentCommand === 'function') {
         const payload = { command: msg.command, params: msg.params || {} };
         window.onAgentCommand(JSON.stringify(payload));

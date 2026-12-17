@@ -341,6 +341,11 @@ class ContactManager {
     return sessionId && !sessionId.startsWith('contact_');
   }
 
+  // Check if a session id is an agent session (receive-only, never a send target)
+  isAgentSession(sessionId) {
+    return !!sessionId && sessionId.indexOf('agent-') === 0;
+  }
+
   // Get the contact id from a contact session id
   getContactIdFromSession(sessionId) {
     if (this.isContactSession(sessionId)) {

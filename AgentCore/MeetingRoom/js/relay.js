@@ -105,7 +105,20 @@ class RelayClient {
   }
 
 
-  onMessage(fn) { this._onMessage = fn; }
+  // Send an agent-to-agent reply through the relay (type agent_message, echoes requestId)
+      // target: exact receiver name; kind: chat, group_list or group_members
+      sendAgentReply(target, kind, content, requestId) {
+        const msg = {
+          type: 'agent_message',
+          kind: kind || 'chat',
+          target: target,
+          content: content || '',
+          requestId: requestId || ('mr_' + (++this._reqId))
+        };
+        return this._send(msg);
+      }
+
+      onMessage(fn) { this._onMessage = fn; }
   onStatus(fn) { this._onStatus = fn; }
 
   // ---- internal ----

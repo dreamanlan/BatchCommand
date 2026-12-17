@@ -112,7 +112,7 @@ namespace AgentCore.Core
 
         // A successful return only means the originating send delegate was invoked.
         // It is not an acknowledgement of delivery, upload, or submission.
-        internal static bool SendCommandToPageContext(DslContext context, string command, string paramsJson)
+        internal static bool SendCommandToPageContext(DslContext? context, string command, string paramsJson)
         {
             if (context == null ||
                 string.IsNullOrWhiteSpace(context.AgentId) ||

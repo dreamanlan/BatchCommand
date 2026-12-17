@@ -623,6 +623,7 @@ class MeetingRoom {
       return true;
     }
     if (text.startsWith('/group ')) {
+
       const args = text.substring(7).trim().split(/\s+/);
       if (args.length === 0 || (args.length === 1 && !args[0])) {
         this._addSystemMessage('Usage: /group <name1> <name2> ...');
@@ -820,12 +821,15 @@ class MeetingRoom {
         relayChannelId = 'contact_claw_' + sender;
       }
       console.log('[chat] relay message channelId: ' + relayChannelId + ' for sender=' + sender);
-      // MetaDSL detection: extract and execute code, use clean text for display
-      content = this._handleMetaDSL(content, sender, relayChannelId);
+      // Agent-sourced messages must not execute MetaDSL code
+      if (!data.fromAgent) {
+        content = this._handleMetaDSL(content, sender, relayChannelId);
+      }
+    
+      this._enqueueMessage(sender, content, 'claw', { forward: true, hostReply: true, fromRelay: true, channelId: relayChannelId, fromAgent: !!data.fromAgent });
 
-      this._enqueueMessage(sender, content, 'claw', { forward: true, hostReply: true, fromRelay: true, channelId: relayChannelId });
     } else if (data.type === 'agent_message') {
-      // Agent-to-agent message: answer or display only; never enqueued, forwarded or sent to LLM
+      // Agent-to-agent message: queries answered here; chat messages are dispatched to the targeted room LLM
       const agentSender = data.sender || 'Unknown';
       const agentReqId = data.requestId;
       if (data.kind === 'group_list' || data.kind === 'group_members') {
@@ -855,14 +859,11 @@ class MeetingRoom {
         }
         console.log('[chat] agent query answered: kind=' + data.kind + ', to=' + agentSender);
       } else {
-        const agentSid = 'agent-' + agentSender;
         const agentText = data.content || data.text || '';
-        if (this.contactManager.currentSessionId === agentSid) {
-          this._addMessage(agentSender, agentText, 'claw');
-        } else {
-          this._addMessageToSession(agentSid, agentSender, agentText, 'claw');
-        }
-        this._renderSidebar();
+        const agentChannelId = 'contact_claw_' + agentSender;
+        const agentTargets = String(data.target || '').split(',').map(function (t) { return t.trim(); }).filter(function (t) { return t.length > 0; });
+        console.log('[chat] agent message routed to room LLM: sender=' + agentSender + ' targets=' + JSON.stringify(agentTargets));
+        this._enqueueMessage(agentSender, agentText, 'claw', { forward: true, hostReply: true, fromRelay: true, channelId: agentChannelId, fromAgent: true, agentTargets: agentTargets });
       }
     } else if (data.type === 'agent_message_result') {
       console.log('[chat] agent_message_result: ' + JSON.stringify(data));
@@ -1733,10 +1734,21 @@ class MeetingRoom {
             }
           }
         }
+        // Agent-sourced private message: ask the LLM and route its reply back
+        // to the originating agent only (no broadcast).
+        if (opts.fromAgent) {
+          this._forwardToLlm(text, sender, opts.channelId, sender, opts.agentTargets);
+        }
+        // LLM reply to an agent-sourced message: send agent_message only to the sender agent
+        if (opts.agentReplyTo && this.relay && this.relay.connected) {
+          console.log('[chat] relay forward (agent reply): target=' + opts.agentReplyTo);
+          this.relay.sendAgentReply(opts.agentReplyTo, 'chat', text);
+        }
         // Host mode reply counting
         if (opts.hostReply && !this.muted) {
           this._onHostReply();
         }
+
       }
     }
     // User message forward (display was already done, just forward)
@@ -2211,7 +2223,7 @@ class MeetingRoom {
 
   // ---- LLM message forwarding ----
 
-  _forwardToLlm(text, senderName, channelId) {
+  _forwardToLlm(text, senderName, channelId, agentReplyTo, targetNames) {
     const self = this;
     const capturedChannelId = channelId || this.contactManager.currentSessionId;
     if (capturedChannelId && this.contactManager && this.contactManager.isAgentSession(capturedChannelId)) {
@@ -2221,11 +2233,18 @@ class MeetingRoom {
     console.log('[chat] forwardToLlm: channelId param=' + channelId + ' capturedChannelId=' + capturedChannelId);
     // Build messages array with full context for LLM
     const prompt = this._buildLlmMessages();
-    // Fallback: ensure at least one user message so peer LLM API accepts it
-    const hasUser = prompt.some(function (m) { return m.role === 'user'; });
-    if (!hasUser) {
+    // Agent-sourced message: always inject the message as a user message so the LLM
+    // sees it even when the sender's private channel is not the current session.
+    if (agentReplyTo) {
       prompt.push({ role: 'user', content: '[' + (senderName || 'user') + '] ' + text });
+    } else {
+      // Fallback: ensure at least one user message so peer LLM API accepts it
+      const hasUser = prompt.some(function (m) { return m.role === 'user'; });
+      if (!hasUser) {
+        prompt.push({ role: 'user', content: '[' + (senderName || 'user') + '] ' + text });
+      }
     }
+
     // Group session: announce the room's channelId so attendees can call the
     // meeting apis (open_meeting / add_agenda_item / get_meeting / ...).
     if (capturedChannelId && this.contactManager && this.contactManager.isGroupSession(capturedChannelId)) {
@@ -2235,11 +2254,13 @@ class MeetingRoom {
 
     this.llmManager.clients.forEach(function (client) {
       if (!client.enabled) return;
+      // Explicit agent target(s): only matching LLM clients may answer
+      if (Array.isArray(targetNames) && targetNames.indexOf(client.name) === -1) return;
       // Skip the LLM that sent this message (avoid echo)
       if (senderName && client.name === senderName) return;
 
-      // Solo mode: only send to solo target LLM
-      if (self.soloTarget && client.name !== self.soloTarget) return;
+      // Solo mode: only send to solo target LLM (explicit agent targets take precedence)
+      if (!(Array.isArray(targetNames) && targetNames.length > 0) && self.soloTarget && client.name !== self.soloTarget) return;
 
       // Group session filter: only send to group members
       if (self.contactManager) {
@@ -2252,7 +2273,14 @@ class MeetingRoom {
         }
       }
 
-      client.chat(prompt)
+      const identityPrompt = prompt.map(function (m) { return Object.assign({}, m); });
+      for (let pi = identityPrompt.length - 1; pi >= 0; pi--) {
+        if (identityPrompt[pi].role === 'user') {
+          identityPrompt[pi].content = identityPrompt[pi].content + '\n【你是' + client.name + '】';
+          break;
+        }
+      }
+      client.chat(identityPrompt)
         .then(function (reply) {
           // Stateless client with no new messages returned empty: skip display but compensate host counter
           if (client.stateless && (!reply || reply === '')) {
@@ -2274,7 +2302,10 @@ class MeetingRoom {
             finalChannelId = 'contact_llm_' + client.name;
           }
           console.log('[chat] LLM reply route: captured=' + capturedChannelId + ' final=' + finalChannelId);
-          self._enqueueMessage(client.name, reply, 'claw', { forward: true, hostReply: true, channelId: finalChannelId });
+          const replyOpts = { forward: true, hostReply: !agentReplyTo, channelId: finalChannelId };
+          if (agentReplyTo) replyOpts.agentReplyTo = agentReplyTo;
+          self._enqueueMessage(client.name, reply, 'claw', replyOpts);
+
         })
         .catch(function (err) {
           self._addSystemMessage('[' + client.name + ' error] ' + err.message);

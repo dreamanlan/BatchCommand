@@ -328,7 +328,8 @@ class RelayPanel {
             this._chatLog('[agent] from ' + fromName + ': ' + agentText);
             if (agentText && this.remoteEnabled && this.metadslWorker) {
               const agentPrompt = '[agent message from ' + fromName + ']\n' + agentText +
-                '\nHandle the message above and reply with the content to send back.';
+                '\nIf you want to reply, use chat_to_agent("' + fromName + '", your reply). ' +
+                'If no reply is needed, just reply "收到" in normal conversation without calling chat_to_agent.';
               this.metadslWorker.queueReply(agentPrompt, true, null);
             }
             return;
